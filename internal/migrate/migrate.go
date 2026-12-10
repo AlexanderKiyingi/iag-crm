@@ -207,7 +207,7 @@ func lockAndReadChecksum(ctx context.Context, tx pgx.Tx, version string) (stored
 	return stored, true, nil
 }
 
-// unwrapTx strips the BEGIN; … COMMIT; that 0001–0005 wrap themselves in. Run
+// unwrapTx strips the BEGIN; … COMMIT; that 0001–0005 and 0015 wrap themselves in. Run
 // inside the runner's transaction, that COMMIT ends it early: it commits the
 // body on its own, releases the migration lock while the ledger row is still
 // unwritten, and leaves the ledger insert to autocommit. A replica waiting on
