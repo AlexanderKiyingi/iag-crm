@@ -83,6 +83,11 @@ func registerDashboardRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/overview", auth.RequirePerm("accounts.read"), api.Overview)
 	v1.GET("/pipeline/board", auth.RequirePerm("deals.read"), api.PipelineBoard)
 	v1.GET("/deals/forecast", auth.RequirePerm("deals.read"), api.GetDealForecast)
+	v1.GET("/sales-targets/progress", auth.RequirePerm("deals.read"), api.GetSalesTargetProgress)
+	v1.GET("/sales-targets", auth.RequirePerm("deals.read"), api.ListSalesTargets)
+	v1.POST("/sales-targets", auth.RequirePerm("deals.update"), api.CreateSalesTarget)
+	v1.PATCH("/sales-targets/:id", auth.RequirePerm("deals.update"), api.PatchSalesTarget)
+	v1.DELETE("/sales-targets/:id", auth.RequirePerm("deals.update"), api.DeleteSalesTarget)
 }
 
 // registerExternalRoutes surfaces read-only data owned by other services:
@@ -129,6 +134,12 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	// Conversion creates a deal, so it needs the deal grant too — a caller who
 	// may edit leads but not create deals could otherwise mint one this way.
 	v1.POST("/leads/:id/convert", auth.RequirePerm("leads.update"), auth.RequirePerm("deals.create"), api.ConvertLead)
+	v1.POST("/leads/:id/score", auth.RequirePerm("leads.update"), api.ScoreLead)
+
+	v1.GET("/territories", auth.RequirePerm("leads.read"), api.ListTerritories)
+	v1.POST("/territories", auth.RequirePerm("leads.update"), api.CreateTerritory)
+	v1.GET("/assignment-rules", auth.RequirePerm("leads.read"), api.ListAssignmentRules)
+	v1.POST("/assignment-rules", auth.RequirePerm("leads.update"), api.CreateAssignmentRule)
 
 	v1.GET("/deals", auth.RequirePerm("deals.read"), api.ListDeals)
 	v1.POST("/deals", auth.RequirePerm("deals.create"), api.CreateDeal)

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -31,6 +32,37 @@ func (r *Repository) resolveAccountID(ctx context.Context, name string) (string,
 		return "", fmt.Errorf("resolve account by name: %w", err)
 	}
 	return id, nil
+}
+
+// requireAccountRef resolves account_id + display name for edges that must
+// belong to a real customer (contacts, quotes, tickets). Empty or unmatched
+// input is ErrInvalidInput — never a silent null FK.
+func (r *Repository) requireAccountRef(ctx context.Context, accountID, accountName string) (id, name string, err error) {
+	id = strings.TrimSpace(accountID)
+	name = strings.TrimSpace(accountName)
+	if id == "" && name == "" {
+		return "", "", fmt.Errorf("%w: account is required", ErrInvalidInput)
+	}
+	if id == "" {
+		aid, err := r.resolveAccountID(ctx, name)
+		if err != nil {
+			return "", "", err
+		}
+		if aid == "" {
+			return "", "", fmt.Errorf("%w: account %q not found", ErrInvalidInput, name)
+		}
+		return aid, name, nil
+	}
+	if name == "" {
+		err := r.db(ctx).QueryRow(ctx, `SELECT name FROM crm_accounts WHERE id = $1`, id).Scan(&name)
+		if errors.Is(err, pgx.ErrNoRows) || name == "" {
+			return "", "", fmt.Errorf("%w: account_id %q not found", ErrInvalidInput, id)
+		}
+		if err != nil {
+			return "", "", fmt.Errorf("load account name: %w", err)
+		}
+	}
+	return id, name, nil
 }
 
 // resolveContactID and resolveDealID are resolveAccountID for the other two
@@ -68,6 +100,28 @@ func (r *Repository) resolveDealID(ctx context.Context, name string) (string, er
 		return "", fmt.Errorf("resolve deal by name: %w", err)
 	}
 	return id, nil
+}
+
+// requireContactBelongsToAccount ensures a linked contact is under the same
+// customer as the ticket/quote parent (Dynamics-style contact-org check).
+func (r *Repository) requireContactBelongsToAccount(ctx context.Context, contactID, accountID string) error {
+	contactID = strings.TrimSpace(contactID)
+	accountID = strings.TrimSpace(accountID)
+	if contactID == "" || accountID == "" {
+		return nil
+	}
+	var contactAccount string
+	err := r.db(ctx).QueryRow(ctx, `SELECT COALESCE(account_id::text, '') FROM crm_contacts WHERE id = $1`, contactID).Scan(&contactAccount)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("%w: contact %q not found", ErrInvalidInput, contactID)
+	}
+	if err != nil {
+		return fmt.Errorf("load contact account: %w", err)
+	}
+	if contactAccount != accountID {
+		return fmt.Errorf("%w: contact does not belong to account", ErrInvalidInput)
+	}
+	return nil
 }
 
 // resolveLinks fills contact_id / deal_id from their names when the ids were
@@ -216,6 +270,13 @@ type ListOpts struct {
 	Status string
 	Search string
 	Type   string
+	// Record-scoped timeline filters (activities 360).
+	AccountID string
+	DealID    string
+	ContactID string
+	// LeadID scopes activities logged against a lead via attrs.lead_id
+	// (crm_activities has no promoted lead_id column).
+	LeadID string
 
 	// ScopeOwner is the ENFORCED visibility boundary, set from the caller's
 	// identity and never from request input.
@@ -307,6 +368,8 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 	var a models.Account
 	var amount *float64
 	var currency *string
+	var creditLimit *float64
+	var code *string
 	var billingOrg, billingID, financeRef *string
 	// dms_ref, email, phone and address are all nullable, and CreateAccount
 	// writes NULL into dms_ref for any account with no DMS reference
@@ -316,13 +379,23 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 	// everyone, not just its own record. The billing columns beside them were
 	// already read this way; these four were not.
 	var dmsRef, email, phone, address *string
+	var lat, lng *float64
 	err := row.Scan(
-		&a.ID, &a.Name, &a.Type, &a.Country, &a.Segment, &a.Owner,
-		&a.Value, &amount, &currency, &a.Health, &a.Status, &a.Bridged,
-		&dmsRef, &email, &phone, &address,
+		&a.ID, &code, &a.Name, &a.Type, &a.Country, &a.Segment, &a.Owner,
+		&a.Value, &amount, &currency, &creditLimit, &a.Health, &a.Status, &a.Bridged,
+		&dmsRef, &email, &phone, &address, &lat, &lng,
 		&billingOrg, &billingID, &financeRef,
 		&a.LastTouchAt, &a.CreatedAt, &a.UpdatedAt,
 	)
+	if code != nil {
+		a.Code = *code
+	}
+	if currency != nil {
+		a.Currency = *currency
+	}
+	if creditLimit != nil {
+		a.CreditLimit = *creditLimit
+	}
 	if dmsRef != nil {
 		a.DmsRef = *dmsRef
 	}
@@ -335,6 +408,8 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 	if address != nil {
 		a.Address = *address
 	}
+	a.Latitude = lat
+	a.Longitude = lng
 	if billingOrg != nil {
 		a.BillingOrgID = *billingOrg
 	}
@@ -349,6 +424,22 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 	}
 	a.LastTouch = relativeTouch(a.LastTouchAt)
 	return a, nil
+}
+
+// nextAccountCode mints the next CUS-#### party code from existing rows.
+func (r *Repository) nextAccountCode(ctx context.Context) (string, error) {
+	var max int
+	err := r.db(ctx).QueryRow(ctx, `
+		SELECT COALESCE(MAX(
+			NULLIF(regexp_replace(code, '[^0-9]', '', 'g'), '')::int
+		), 0)
+		FROM crm_accounts
+		WHERE code ~* '^CUS-[0-9]+$'
+	`).Scan(&max)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("CUS-%04d", max+1), nil
 }
 
 func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.Account, int, error) {
@@ -368,7 +459,7 @@ func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.
 		i++
 	}
 	if opts.Search != "" {
-		where = append(where, fmt.Sprintf("(name ILIKE $%d OR segment ILIKE $%d)", i, i))
+		where = append(where, fmt.Sprintf("(name ILIKE $%d OR segment ILIKE $%d OR code ILIKE $%d)", i, i, i))
 		args = append(args, "%"+opts.Search+"%")
 		i++
 	}
@@ -381,9 +472,9 @@ func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.
 
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, name, account_type, country, segment, owner, value_display,
-		       value_amount, value_currency, health_score, status, dms_bridged,
-		       COALESCE(dms_ref, ''), COALESCE(email, ''), COALESCE(phone, ''), COALESCE(address, ''),
+		SELECT id, code, name, account_type, country, segment, owner, value_display,
+		       value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
+		       dms_ref, email, phone, address, latitude, longitude,
 		       billing_org_id, billing_identity_id, finance_customer_ref,
 		       last_touch_at, created_at, updated_at
 		FROM crm_accounts
@@ -408,9 +499,9 @@ func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.
 
 func (r *Repository) GetAccount(ctx context.Context, id string) (models.Account, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, name, account_type, country, segment, owner, value_display,
-		       value_amount, value_currency, health_score, status, dms_bridged,
-		       COALESCE(dms_ref, ''), COALESCE(email, ''), COALESCE(phone, ''), COALESCE(address, ''),
+		SELECT id, code, name, account_type, country, segment, owner, value_display,
+		       value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
+		       dms_ref, email, phone, address, latitude, longitude,
 		       billing_org_id, billing_identity_id, finance_customer_ref,
 		       last_touch_at, created_at, updated_at
 		FROM crm_accounts WHERE id = $1
@@ -419,24 +510,28 @@ func (r *Repository) GetAccount(ctx context.Context, id string) (models.Account,
 }
 
 type AccountInput struct {
-	Name               string  `json:"name"`
-	Type               string  `json:"type"`
-	Country            string  `json:"country"`
-	Segment            string  `json:"segment"`
-	Owner              string  `json:"owner"`
-	Value              string  `json:"value"`
-	Health             int     `json:"health"`
-	Status             string  `json:"status"`
-	Bridged            bool    `json:"bridged"`
-	Email              string  `json:"email"`
-	Phone              string  `json:"phone"`
-	Address            string  `json:"address"`
-	DmsRef             string  `json:"dms_ref"`
-	BillingOrgID       string  `json:"billing_org_id"`
-	BillingIdentityID  string  `json:"billing_identity_id"`
-	FinanceCustomerRef string  `json:"finance_customer_ref"`
-	Amount             float64 `json:"amount"`
-	Currency           string  `json:"currency"`
+	Name               string   `json:"name"`
+	Code               string   `json:"code"`
+	Type               string   `json:"type"`
+	Country            string   `json:"country"`
+	Segment            string   `json:"segment"`
+	Owner              string   `json:"owner"`
+	Value              string   `json:"value"`
+	Health             int      `json:"health"`
+	Status             string   `json:"status"`
+	Bridged            bool     `json:"bridged"`
+	Email              string   `json:"email"`
+	Phone              string   `json:"phone"`
+	Address            string   `json:"address"`
+	Latitude           *float64 `json:"latitude"`
+	Longitude          *float64 `json:"longitude"`
+	DmsRef             string   `json:"dms_ref"`
+	BillingOrgID       string   `json:"billing_org_id"`
+	BillingIdentityID  string   `json:"billing_identity_id"`
+	FinanceCustomerRef string   `json:"finance_customer_ref"`
+	Amount             float64  `json:"amount"`
+	Currency           string   `json:"currency"`
+	CreditLimit        float64  `json:"credit_limit"`
 }
 
 func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models.Account, error) {
@@ -448,16 +543,25 @@ func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models
 	if in.Type == "" {
 		in.Type = "Export"
 	}
+	code := strings.TrimSpace(in.Code)
+	if code == "" {
+		minted, err := r.nextAccountCode(ctx)
+		if err != nil {
+			return models.Account{}, err
+		}
+		code = minted
+	}
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_accounts (
-			id, name, account_type, country, segment, owner, value_display,
-			value_amount, value_currency, health_score, status, dms_bridged,
-			dms_ref, email, phone, address, billing_org_id, billing_identity_id, finance_customer_ref,
+			id, code, name, account_type, country, segment, owner, value_display,
+			value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
+			dms_ref, email, phone, address, latitude, longitude,
+			billing_org_id, billing_identity_id, finance_customer_ref,
 			last_touch_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$20,$20)
-	`, id, in.Name, in.Type, in.Country, in.Segment, in.Owner, in.Value,
-		nullFloat(in.Amount), nullStr(in.Currency), in.Health, in.Status, in.Bridged,
-		nullStr(in.DmsRef), in.Email, in.Phone, in.Address,
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24,$24)
+	`, id, code, in.Name, in.Type, in.Country, in.Segment, in.Owner, in.Value,
+		nullFloat(in.Amount), nullStr(in.Currency), in.CreditLimit, in.Health, in.Status, in.Bridged,
+		nullStr(in.DmsRef), in.Email, in.Phone, in.Address, in.Latitude, in.Longitude,
 		nullStr(in.BillingOrgID), nullStr(in.BillingIdentityID), nullStr(in.FinanceCustomerRef), now)
 	if err != nil {
 		return models.Account{}, err
@@ -477,8 +581,24 @@ func (r *Repository) PatchAccount(ctx context.Context, id string, patch map[stri
 	if v, ok := patch["name"].(string); ok {
 		add("name", v)
 	}
+	if v, ok := patch["code"].(string); ok {
+		add("code", strings.TrimSpace(v))
+	}
 	if v, ok := patch["type"].(string); ok {
 		add("account_type", v)
+	}
+	if v, ok := patch["currency"].(string); ok {
+		add("value_currency", nullStr(v))
+	}
+	switch v := patch["credit_limit"].(type) {
+	case float64:
+		add("credit_limit", v)
+	case int:
+		add("credit_limit", float64(v))
+	case string:
+		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
+			add("credit_limit", n)
+		}
 	}
 	if v, ok := patch["country"].(string); ok {
 		add("country", v)
@@ -509,6 +629,21 @@ func (r *Repository) PatchAccount(ctx context.Context, id string, patch map[stri
 	}
 	if v, ok := patch["finance_customer_ref"].(string); ok {
 		add("finance_customer_ref", v)
+	}
+	if v, ok := patch["email"].(string); ok {
+		add("email", v)
+	}
+	if v, ok := patch["phone"].(string); ok {
+		add("phone", v)
+	}
+	if v, ok := patch["address"].(string); ok {
+		add("address", v)
+	}
+	if _, ok := patch["latitude"]; ok {
+		add("latitude", floatPtrFromPatch(patch["latitude"]))
+	}
+	if _, ok := patch["longitude"]; ok {
+		add("longitude", floatPtrFromPatch(patch["longitude"]))
 	}
 	if len(sets) == 1 {
 		return r.GetAccount(ctx, id)
@@ -558,6 +693,11 @@ func (r *Repository) ListContacts(ctx context.Context, opts ListOpts) ([]models.
 	if opts.Search != "" {
 		where = append(where, fmt.Sprintf("(name ILIKE $%d OR email ILIKE $%d OR account_name ILIKE $%d)", i, i, i))
 		args = append(args, "%"+opts.Search+"%")
+		i++
+	}
+	if opts.AccountID != "" {
+		where = append(where, fmt.Sprintf("account_id = $%d", i))
+		args = append(args, opts.AccountID)
 		i++
 	}
 	whereSQL := strings.Join(where, " AND ")
@@ -611,23 +751,18 @@ type ContactInput struct {
 
 func (r *Repository) CreateContact(ctx context.Context, in ContactInput) (models.Contact, error) {
 	id := r.NewID()
-	accountID := in.AccountID
-	accountName := in.Account
-	if accountID == "" && accountName != "" {
-		aid, err := r.resolveAccountID(ctx, accountName)
-		if err != nil {
-			return models.Contact{}, err
-		}
-		accountID = aid
+	accountID, accountName, err := r.requireAccountRef(ctx, in.AccountID, in.Account)
+	if err != nil {
+		return models.Contact{}, err
 	}
 	if in.Status == "" {
 		in.Status = models.ContactStatusActive
 	}
 	now := time.Now().UTC()
-	_, err := r.db(ctx).Exec(ctx, `
+	_, err = r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_contacts (id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$13)
-	`, id, nullStr(accountID), accountName, in.Name, in.Title, in.Email, in.Phone, in.BuyerRole, in.Owner, in.Primary, in.Status,
+	`, id, accountID, accountName, in.Name, in.Title, in.Email, in.Phone, in.BuyerRole, in.Owner, in.Primary, in.Status,
 		encodeAttrs(in.Attrs), now)
 	if err != nil {
 		return models.Contact{}, err
@@ -689,14 +824,15 @@ func (r *Repository) PatchContact(ctx context.Context, id string, patch map[stri
 		i++
 	}
 	// Re-point the foreign key alongside the display name — see PatchDeal for
-	// why the two drifting apart is the damaging case.
+	// why the two drifting apart is the damaging case. Contacts must stay on a
+	// real customer: clearing or inventing an account name is rejected.
 	if name, ok := patchedAccountName(patch); ok {
-		accountID, err := r.resolveAccountID(ctx, name)
+		accountID, _, err := r.requireAccountRef(ctx, "", name)
 		if err != nil {
 			return models.Contact{}, err
 		}
 		sets = append(sets, fmt.Sprintf("account_id = $%d", i))
-		args = append(args, nullStr(accountID))
+		args = append(args, accountID)
 		i++
 	}
 	if len(sets) == 0 {
@@ -726,4 +862,33 @@ func nullFloat(f float64) any {
 		return nil
 	}
 	return f
+}
+
+// floatPtrFromPatch accepts a JSON number, string number, or null and returns
+// a *float64 suitable for a nullable DOUBLE PRECISION column.
+func floatPtrFromPatch(raw any) any {
+	if raw == nil {
+		return nil
+	}
+	switch v := raw.(type) {
+	case float64:
+		return v
+	case float32:
+		return float64(v)
+	case int:
+		return float64(v)
+	case int64:
+		return float64(v)
+	case string:
+		if strings.TrimSpace(v) == "" {
+			return nil
+		}
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return nil
+		}
+		return f
+	default:
+		return nil
+	}
 }

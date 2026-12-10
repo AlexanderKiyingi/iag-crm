@@ -47,15 +47,25 @@ func scanQuote(row pgx.Row) (models.Quote, error) {
 
 func (r *Repository) ListQuotes(ctx context.Context, opts ListOpts) ([]models.Quote, int, error) {
 	opts.Limit = clampLimit(opts.Limit)
+	where := []string{"1=1"}
+	args := []any{}
+	i := 1
+	where, args = applyScope(opts, "owner", where, args, &i)
+	if opts.AccountID != "" {
+		where = append(where, fmt.Sprintf("account_id = $%d", i))
+		args = append(args, opts.AccountID)
+		i++
+	}
+	whereSQL := strings.Join(where, " AND ")
 	var total int
-	if err := r.db(ctx).QueryRow(ctx, `SELECT COUNT(*)::int FROM crm_quotes`).Scan(&total); err != nil {
+	if err := r.db(ctx).QueryRow(ctx, "SELECT COUNT(*)::int FROM crm_quotes WHERE "+whereSQL, args...).Scan(&total); err != nil {
 		return nil, 0, err
 	}
+	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
 		SELECT id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
 		       valid_until, total, status, version, owner, line_items, finance_ar_ref, contract_ref, created_at, updated_at
-		FROM crm_quotes ORDER BY created_at DESC LIMIT $1 OFFSET $2
-	`, opts.Limit, opts.Offset)
+		FROM crm_quotes WHERE `+whereSQL+` ORDER BY created_at DESC LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1), args...)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -100,13 +110,9 @@ func (r *Repository) CreateQuote(ctx context.Context, in QuoteInput) (models.Quo
 	if in.Currency == "" {
 		in.Currency = "USD"
 	}
-	accountID := in.AccountID
-	if accountID == "" && in.Account != "" {
-		resolved, err := r.resolveAccountID(ctx, in.Account)
-		if err != nil {
-			return models.Quote{}, err
-		}
-		accountID = resolved
+	accountID, accountName, err := r.requireAccountRef(ctx, in.AccountID, in.Account)
+	if err != nil {
+		return models.Quote{}, err
 	}
 	dealID := in.DealID
 	if dealID == "" && in.Deal != "" {
@@ -116,13 +122,16 @@ func (r *Repository) CreateQuote(ctx context.Context, in QuoteInput) (models.Quo
 		}
 		dealID = resolved
 	}
+	if len(in.LineItems) > 0 {
+		in.Total = models.QuoteLinesTotal(in.LineItems)
+	}
 	lineRaw, _ := json.Marshal(in.LineItems)
 	now := time.Now().UTC()
-	_, err := r.db(ctx).Exec(ctx, `
+	_, err = r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_quotes (id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
 			valid_until, total, status, version, owner, line_items, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'draft',1,$12,$13,$14,$14)
-	`, id, in.Ref, nullStr(accountID), in.Account, nullStr(dealID), in.Template, in.Currency,
+	`, id, in.Ref, accountID, accountName, nullStr(dealID), in.Template, in.Currency,
 		in.Incoterms, in.PaymentTerms, in.ValidUntil, in.Total, in.Owner, lineRaw, now)
 	if err != nil {
 		return models.Quote{}, err
@@ -151,12 +160,37 @@ func (r *Repository) PatchQuote(ctx context.Context, id string, patch map[string
 	for _, field := range []struct{ key, col string }{
 		{"status", "status"}, {"total", "total"}, {"currency", "currency"},
 		{"incoterms", "incoterms"}, {"payment_terms", "payment_terms"}, {"owner", "owner"},
+		{"template", "template"}, {"ref", "ref"},
 	} {
 		if v, ok := patch[field.key]; ok {
 			sets = append(sets, fmt.Sprintf("%s = $%d", field.col, i))
 			args = append(args, v)
 			i++
 		}
+	}
+	if raw, ok := patch["line_items"]; ok {
+		items := normalizeQuoteLines(raw)
+		lineRaw, _ := json.Marshal(items)
+		sets = append(sets, fmt.Sprintf("line_items = $%d", i))
+		args = append(args, lineRaw)
+		i++
+		if _, hasTotal := patch["total"]; !hasTotal && len(items) > 0 {
+			sets = append(sets, fmt.Sprintf("total = $%d", i))
+			args = append(args, models.QuoteLinesTotal(items))
+			i++
+		}
+	}
+	if v, ok := patch["account"].(string); ok {
+		accountID, accountName, err := r.requireAccountRef(ctx, "", v)
+		if err != nil {
+			return models.Quote{}, err
+		}
+		sets = append(sets, fmt.Sprintf("account_id = $%d", i))
+		args = append(args, accountID)
+		i++
+		sets = append(sets, fmt.Sprintf("account_name = $%d", i))
+		args = append(args, accountName)
+		i++
 	}
 	if len(sets) == 0 {
 		return r.GetQuote(ctx, id)
@@ -171,6 +205,53 @@ func (r *Repository) PatchQuote(ctx context.Context, id string, patch map[string
 		return models.Quote{}, pgx.ErrNoRows
 	}
 	return r.GetQuote(ctx, id)
+}
+
+func normalizeQuoteLines(raw any) []models.QuoteLineItem {
+	switch v := raw.(type) {
+	case []models.QuoteLineItem:
+		return v
+	case []any:
+		out := make([]models.QuoteLineItem, 0, len(v))
+		for _, row := range v {
+			m, ok := row.(map[string]any)
+			if !ok {
+				continue
+			}
+			item := models.QuoteLineItem{
+				Description: fmt.Sprint(m["description"]),
+				LotRef:      fmt.Sprint(m["lot_ref"]),
+				Unit:        fmt.Sprint(m["unit"]),
+			}
+			switch q := m["quantity"].(type) {
+			case float64:
+				item.Quantity = int(q)
+			case int:
+				item.Quantity = q
+			case json.Number:
+				n, _ := q.Int64()
+				item.Quantity = int(n)
+			}
+			switch p := m["price"].(type) {
+			case float64:
+				item.Price = p
+			case int:
+				item.Price = float64(p)
+			case json.Number:
+				item.Price, _ = p.Float64()
+			}
+			out = append(out, item)
+		}
+		return out
+	default:
+		b, err := json.Marshal(raw)
+		if err != nil {
+			return nil
+		}
+		var out []models.QuoteLineItem
+		_ = json.Unmarshal(b, &out)
+		return out
+	}
 }
 
 func scanActivity(row pgx.Row) (models.Activity, error) {
@@ -219,6 +300,26 @@ func (r *Repository) ListActivities(ctx context.Context, opts ListOpts) ([]model
 	// visit), and hiding those would make the rep's own 360 lie to them. So a
 	// scoped caller sees what they own OR what is on an account they own.
 	where, args = applyActivityScope(opts, where, args, &i)
+	if opts.AccountID != "" {
+		where = append(where, fmt.Sprintf("account_id = $%d", i))
+		args = append(args, opts.AccountID)
+		i++
+	}
+	if opts.DealID != "" {
+		where = append(where, fmt.Sprintf("deal_id = $%d", i))
+		args = append(args, opts.DealID)
+		i++
+	}
+	if opts.ContactID != "" {
+		where = append(where, fmt.Sprintf("contact_id = $%d", i))
+		args = append(args, opts.ContactID)
+		i++
+	}
+	if opts.LeadID != "" {
+		where = append(where, fmt.Sprintf("attrs->>'lead_id' = $%d", i))
+		args = append(args, opts.LeadID)
+		i++
+	}
 	if len(types) > 0 {
 		where = append(where, fmt.Sprintf("activity_type = ANY($%d)", i))
 		args = append(args, types)
@@ -376,6 +477,11 @@ func (r *Repository) ListTickets(ctx context.Context, opts ListOpts) ([]models.T
 		args = append(args, opts.Status)
 		i++
 	}
+	if opts.AccountID != "" {
+		where = append(where, fmt.Sprintf("account_id = $%d", i))
+		args = append(args, opts.AccountID)
+		i++
+	}
 	whereSQL := strings.Join(where, " AND ")
 	var total int
 	if err := r.db(ctx).QueryRow(ctx, "SELECT COUNT(*)::int FROM crm_tickets WHERE "+whereSQL, args...).Scan(&total); err != nil {
@@ -444,16 +550,15 @@ func (r *Repository) CreateTicket(ctx context.Context, in TicketInput) (models.T
 	if status == "" {
 		status = "open"
 	}
-	accountID := in.AccountID
-	if accountID == "" && in.Account != "" {
-		resolved, err := r.resolveAccountID(ctx, in.Account)
-		if err != nil {
-			return models.Ticket{}, err
-		}
-		accountID = resolved
+	accountID, accountName, err := r.requireAccountRef(ctx, in.AccountID, in.Account)
+	if err != nil {
+		return models.Ticket{}, err
 	}
 	contactID, dealID, err := r.resolveLinks(ctx, in.ContactID, in.Contact, in.DealID, in.Deal)
 	if err != nil {
+		return models.Ticket{}, err
+	}
+	if err := r.requireContactBelongsToAccount(ctx, contactID, accountID); err != nil {
 		return models.Ticket{}, err
 	}
 	// The SLA clock runs from when the incident happened, not from when it
@@ -468,7 +573,7 @@ func (r *Repository) CreateTicket(ctx context.Context, in TicketInput) (models.T
 		INSERT INTO crm_tickets (id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type,
 			priority, channel, status, owner, description, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
-	`, id, nullStr(accountID), in.Account, nullStr(contactID), nullStr(in.OutletRef), nullStr(dealID),
+	`, id, accountID, accountName, nullStr(contactID), nullStr(in.OutletRef), nullStr(dealID),
 		in.Subject, in.Type, in.Priority, in.Channel, status, in.Owner, in.Description, occurredAt, sla,
 		in.ResolvedAt, in.Resolution, encodeAttrs(in.Attrs), now)
 	if err != nil {
@@ -506,10 +611,8 @@ func (r *Repository) PatchTicket(ctx context.Context, id string, patch map[strin
 		// The outcome of a complaint was unwritable: an agent could close a
 		// ticket but never record how.
 		"resolution": "resolution",
-		// account was missing entirely, so a complaint filed against the wrong
-		// customer could never be moved to the right one — the field is required
-		// on the client form and the edit was a silent no-op returning 200.
-		"account": "account_name",
+		// account is applied below via requireAccountRef so account_id and
+		// account_name stay in lockstep (and we never SET the same column twice).
 	} {
 		if v, ok := patch[k].(string); ok {
 			add(col, v)
@@ -533,19 +636,38 @@ func (r *Repository) PatchTicket(ctx context.Context, id string, patch map[strin
 			i++
 		}
 	}
-	var err error
+	cur, err := r.GetTicket(ctx, id)
+	if err != nil {
+		return models.Ticket{}, err
+	}
+	accountIDForCheck := cur.AccountID
+	contactIDForCheck := cur.ContactID
 	if i, err = r.patchLinks(ctx, patch, &sets, &args, i); err != nil {
 		return models.Ticket{}, err
 	}
+	if v, ok := patch["contact_id"].(string); ok {
+		contactIDForCheck = strings.TrimSpace(v)
+	} else if v, ok := patch["contact"].(string); ok {
+		if resolved, rerr := r.resolveContactID(ctx, v); rerr != nil {
+			return models.Ticket{}, rerr
+		} else {
+			contactIDForCheck = resolved
+		}
+	}
 	// Keep the foreign key with the name, for the reason PatchDeal spells out:
 	// a display name and an account_id that disagree look correct on screen and
-	// are wrong in every join.
+	// are wrong in every join. Tickets must stay on a real customer.
 	if v, ok := patch["account"].(string); ok {
-		accountID, err := r.resolveAccountID(ctx, v)
+		accountID, accountName, err := r.requireAccountRef(ctx, "", v)
 		if err != nil {
 			return models.Ticket{}, err
 		}
-		add("account_id", nullStr(accountID))
+		accountIDForCheck = accountID
+		add("account_id", accountID)
+		add("account_name", accountName)
+	}
+	if err := r.requireContactBelongsToAccount(ctx, contactIDForCheck, accountIDForCheck); err != nil {
+		return models.Ticket{}, err
 	}
 	if attrs, ok := patchAttrs(patch); ok {
 		sets = append(sets, attrs.SetExpr(i))
@@ -553,12 +675,7 @@ func (r *Repository) PatchTicket(ctx context.Context, id string, patch map[strin
 		i++
 	}
 	if len(sets) == 1 {
-		row := r.db(ctx).QueryRow(ctx, `
-			SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
-			       status, owner, description, dms_claim_ref, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
-			FROM crm_tickets WHERE id = $1
-		`, id)
-		return r.ticketWithLinks(ctx, row)
+		return cur, nil
 	}
 	args = append(args, id)
 	_, err = r.db(ctx).Exec(ctx, `UPDATE crm_tickets SET `+strings.Join(sets, ", ")+` WHERE id = $`+fmt.Sprint(i), args...)
@@ -576,6 +693,7 @@ func (r *Repository) PatchTicket(ctx context.Context, id string, patch map[strin
 func scanCampaign(row pgx.Row) (models.Campaign, error) {
 	var c models.Campaign
 	var starts, ends *time.Time
+	var segmentID *string
 	// budget_usd is nullable and CreateCampaign writes NULL for it whenever no
 	// budget was given (nullFloat turns 0 into nil). Scanning that into a plain
 	// float64 errors, and because the create re-reads the row it just inserted,
@@ -585,11 +703,14 @@ func scanCampaign(row pgx.Row) (models.Campaign, error) {
 	// a budget, which is why every read path looked healthy.
 	var budget *float64
 	err := row.Scan(
-		&c.ID, &c.Name, &c.Type, &c.Audience, &starts, &ends, &budget, &c.Owner, &c.Goal, &c.Status,
+		&c.ID, &c.Name, &c.Type, &c.Audience, &segmentID, &starts, &ends, &budget, &c.Owner, &c.Goal, &c.Status,
 		&c.CreatedAt, &c.UpdatedAt,
 	)
 	if err != nil {
 		return c, err
+	}
+	if segmentID != nil {
+		c.SegmentID = *segmentID
 	}
 	if budget != nil {
 		c.BudgetUSD = *budget
@@ -606,7 +727,7 @@ func (r *Repository) ListCampaigns(ctx context.Context, opts ListOpts) ([]models
 		return nil, 0, err
 	}
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, name, campaign_type, audience, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at
+		SELECT id, name, campaign_type, audience, segment_id, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at
 		FROM crm_campaigns ORDER BY created_at DESC LIMIT $1 OFFSET $2
 	`, opts.Limit, opts.Offset)
 	if err != nil {
@@ -628,6 +749,7 @@ type CampaignInput struct {
 	Name      string     `json:"name"`
 	Type      string     `json:"type"`
 	Audience  string     `json:"audience"`
+	SegmentID string     `json:"segment_id"`
 	StartsOn  *time.Time `json:"starts_on"`
 	EndsOn    *time.Time `json:"ends_on"`
 	BudgetUSD float64    `json:"budget_usd"`
@@ -638,13 +760,17 @@ type CampaignInput struct {
 
 func (r *Repository) GetCampaign(ctx context.Context, id string) (models.Campaign, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, name, campaign_type, audience, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at
+		SELECT id, name, campaign_type, audience, segment_id, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at
 		FROM crm_campaigns WHERE id = $1
 	`, id)
 	return scanCampaign(row)
 }
 
 func (r *Repository) PatchCampaign(ctx context.Context, id string, patch map[string]any) (models.Campaign, error) {
+	cur, err := r.GetCampaign(ctx, id)
+	if err != nil {
+		return models.Campaign{}, err
+	}
 	sets := []string{"updated_at = NOW()"}
 	args := []any{}
 	i := 1
@@ -655,20 +781,62 @@ func (r *Repository) PatchCampaign(ctx context.Context, id string, patch map[str
 	}
 	for k, col := range map[string]string{
 		"name": "name", "type": "campaign_type", "audience": "audience",
-		"status": "status", "owner": "owner", "goal": "goal",
+		"owner": "owner", "goal": "goal",
 	} {
 		if v, ok := patch[k].(string); ok {
 			add(col, v)
 		}
 	}
+	if v, ok := patch["segment_id"].(string); ok {
+		v = strings.TrimSpace(v)
+		if v == "" {
+			add("segment_id", nil)
+		} else {
+			var exists string
+			if err := r.db(ctx).QueryRow(ctx, `SELECT id FROM crm_segments WHERE id = $1`, v).Scan(&exists); err != nil {
+				return models.Campaign{}, fmt.Errorf("%w: segment %q not found", ErrInvalidInput, v)
+			}
+			add("segment_id", v)
+			if _, hasAud := patch["audience"]; !hasAud {
+				var segName string
+				_ = r.db(ctx).QueryRow(ctx, `SELECT name FROM crm_segments WHERE id = $1`, v).Scan(&segName)
+				if segName != "" {
+					add("audience", segName)
+				}
+			}
+		}
+	} else if aud, ok := patch["audience"].(string); ok {
+		aud = strings.TrimSpace(aud)
+		if aud == "" {
+			add("segment_id", nil)
+		} else {
+			var foundID string
+			if err := r.db(ctx).QueryRow(ctx,
+				`SELECT id FROM crm_segments WHERE lower(name) = lower($1) LIMIT 1`, aud,
+			).Scan(&foundID); err == nil {
+				add("segment_id", foundID)
+			}
+		}
+	}
+	if raw, ok := patch["status"].(string); ok {
+		next := models.NormalizeCampaignStatus(raw)
+		if !models.InVocab(next, models.CampaignStatuses) {
+			return models.Campaign{}, fmt.Errorf("%w: invalid campaign status %q", ErrInvalidInput, raw)
+		}
+		from := models.NormalizeCampaignStatus(cur.Status)
+		if !models.CanTransitionCampaign(from, next) {
+			return models.Campaign{}, fmt.Errorf("%w: cannot move campaign from %s to %s", ErrConflict, from, next)
+		}
+		add("status", next)
+	}
 	if v, ok := patch["budget_usd"].(float64); ok {
 		add("budget_usd", v)
 	}
 	if len(sets) == 1 {
-		return r.GetCampaign(ctx, id)
+		return cur, nil
 	}
 	args = append(args, id)
-	_, err := r.db(ctx).Exec(ctx, `UPDATE crm_campaigns SET `+strings.Join(sets, ", ")+` WHERE id = $`+fmt.Sprint(i), args...)
+	_, err = r.db(ctx).Exec(ctx, `UPDATE crm_campaigns SET `+strings.Join(sets, ", ")+` WHERE id = $`+fmt.Sprint(i), args...)
 	if err != nil {
 		return models.Campaign{}, err
 	}
@@ -678,19 +846,41 @@ func (r *Repository) PatchCampaign(ctx context.Context, id string, patch map[str
 func (r *Repository) CreateCampaign(ctx context.Context, in CampaignInput) (models.Campaign, error) {
 	id := r.NewID()
 	now := time.Now().UTC()
-	status := in.Status
-	if status == "" {
-		status = "draft"
+	// Creates always start as draft — CEO approval and go-live happen via PATCH.
+	status := models.CampaignStatusDraft
+	if raw := strings.TrimSpace(in.Status); raw != "" {
+		if models.NormalizeCampaignStatus(raw) != models.CampaignStatusDraft {
+			return models.Campaign{}, fmt.Errorf("%w: new campaigns must start as draft (got %q)", ErrInvalidInput, raw)
+		}
+	}
+	segmentID := strings.TrimSpace(in.SegmentID)
+	audience := strings.TrimSpace(in.Audience)
+	if segmentID != "" {
+		var segName string
+		if err := r.db(ctx).QueryRow(ctx, `SELECT name FROM crm_segments WHERE id = $1`, segmentID).Scan(&segName); err != nil {
+			return models.Campaign{}, fmt.Errorf("%w: segment %q not found", ErrInvalidInput, segmentID)
+		}
+		if audience == "" {
+			audience = segName
+		}
+	} else if audience != "" {
+		// Desk audience picker stores the segment name — resolve to FK when possible.
+		var foundID string
+		if err := r.db(ctx).QueryRow(ctx,
+			`SELECT id FROM crm_segments WHERE lower(name) = lower($1) LIMIT 1`, audience,
+		).Scan(&foundID); err == nil {
+			segmentID = foundID
+		}
 	}
 	_, err := r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_campaigns (id, name, campaign_type, audience, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$11)
-	`, id, in.Name, in.Type, in.Audience, in.StartsOn, in.EndsOn, nullFloat(in.BudgetUSD), in.Owner, in.Goal, status, now)
+		INSERT INTO crm_campaigns (id, name, campaign_type, audience, segment_id, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)
+	`, id, in.Name, in.Type, audience, nullStr(segmentID), in.StartsOn, in.EndsOn, nullFloat(in.BudgetUSD), in.Owner, in.Goal, status, now)
 	if err != nil {
 		return models.Campaign{}, err
 	}
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, name, campaign_type, audience, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at
+		SELECT id, name, campaign_type, audience, segment_id, starts_on, ends_on, budget_usd, owner, goal, status, created_at, updated_at
 		FROM crm_campaigns WHERE id = $1
 	`, id)
 	return scanCampaign(row)
