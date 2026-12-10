@@ -33,6 +33,9 @@ const (
 	TypeJourneyEnrolled  = "crm.journey.enrolled"
 	TypeJourneyCompleted = "crm.journey.completed"
 	TypeAlertRaised      = "crm.alert.raised"
+	// TypeMarketingBudgetPublished asks finance to draft MKT plan lines from a
+	// CRM marketing budget plan (explicit publish — not on every save).
+	TypeMarketingBudgetPublished = "crm.marketing_budget.published"
 )
 
 type Bus struct {

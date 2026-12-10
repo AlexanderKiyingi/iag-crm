@@ -214,6 +214,7 @@ func registerMarketingRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.POST("/marketing/budget", auth.RequirePerm("budget.create"), api.CreateBudgetPlan)
 	v1.GET("/marketing/budget/:id", auth.RequirePerm("budget.read"), api.GetBudgetPlan)
 	v1.PATCH("/marketing/budget/:id", auth.RequirePerm("budget.update"), api.PatchBudgetPlan)
+	v1.POST("/marketing/budget/:id/publish", auth.RequirePerm("budget.update"), api.PublishBudgetPlan)
 	v1.DELETE("/marketing/budget/:id", auth.RequirePerm("budget.delete"), api.DeleteBudgetPlan)
 	v1.GET("/mqls", auth.RequirePerm("mqls.read"), api.ListMQLs)
 	v1.GET("/brand-kit", auth.RequirePerm("content.read"), api.GetBrandKit)

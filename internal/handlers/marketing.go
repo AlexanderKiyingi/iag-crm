@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/middleware"
 	"github.com/iag/crm/backend/internal/models"
 	"github.com/iag/crm/backend/internal/store"
@@ -627,6 +628,46 @@ func (h *API) DeleteBudgetPlan(c *gin.Context) {
 	genericDelete(c, func(ctx *gin.Context, id string) error {
 		return h.Repo.DeleteGenericRow(ctx.Request.Context(), "crm_budget_plans", id)
 	})
+}
+
+// PublishBudgetPlan emits crm.marketing_budget.published so finance can draft
+// MKT cost-centre plan lines (still requires finance approve before procurement).
+func (h *API) PublishBudgetPlan(c *gin.Context) {
+	id := strings.TrimSpace(c.Param("id"))
+	if id == "" {
+		badRequest(c, "id required")
+		return
+	}
+	row, err := h.Repo.GetGenericRow(c.Request.Context(), "crm_budget_plans",
+		"name, quarter, owner, channels, mql_target, sql_target, won_target", id)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			apierr.JSONStatus(c, http.StatusNotFound, "budget plan not found")
+			return
+		}
+		apierr.JSONStatus(c, http.StatusInternalServerError, "could not load budget plan")
+		return
+	}
+	if h.Events == nil {
+		apierr.JSONStatus(c, http.StatusServiceUnavailable, "event bus not configured")
+		return
+	}
+	payload := map[string]any{
+		"budgetPlanId": id,
+		"name":         row["name"],
+		"quarter":      row["quarter"],
+		"owner":        row["owner"],
+		"channels":     row["channels"],
+		"mqlTarget":    row["mql_target"],
+		"sqlTarget":    row["sql_target"],
+		"wonTarget":    row["won_target"],
+	}
+	if err := h.Events.EnqueueCommercial(c.Request.Context(), events.TypeMarketingBudgetPublished, payload, id); err != nil {
+		slog.Error("publish marketing budget", "id", id, "err", err)
+		apierr.JSONStatus(c, http.StatusInternalServerError, "could not publish marketing budget")
+		return
+	}
+	c.JSON(http.StatusAccepted, gin.H{"published": true, "id": id, "event": events.TypeMarketingBudgetPublished})
 }
 
 func (h *API) GetSEOAuditJob(c *gin.Context) {
