@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	platformdb "github.com/alvor-technologies/iag-platform-go/db"
+
 	"github.com/iag/crm/backend/internal/models"
 )
 
@@ -233,10 +235,16 @@ func (r *Repository) fillTicketLinks(ctx context.Context, items []models.Ticket)
 type Repository struct {
 	pool     *pgxpool.Pool
 	tokenKey []byte
+	// apiAudit batches crm_api_audit rows; see LogAPIRequest. Nil when the
+	// repository has no pool (unit tests), which makes LogAPIRequest a no-op.
+	apiAudit *platformdb.BatchWriter
 }
 
 func New(pool *pgxpool.Pool, opts ...Option) *Repository {
 	r := &Repository{pool: pool}
+	if pool != nil {
+		r.apiAudit = newAPIAuditWriter(pool)
+	}
 	for _, opt := range opts {
 		opt(r)
 	}
