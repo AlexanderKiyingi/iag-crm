@@ -23,6 +23,9 @@ import (
 )
 
 func (h *API) MarkDealWon(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_deals") {
+		return
+	}
 	item, err := h.Repo.SetDealStage(c.Request.Context(), c.Param("id"), models.DealStageWon)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -134,6 +137,9 @@ func (h *API) SignQuote(c *gin.Context) {
 }
 
 func (h *API) DeleteContact(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_contacts") {
+		return
+	}
 	if err := h.Repo.DeleteContact(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
