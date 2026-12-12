@@ -43,7 +43,7 @@ const boot = await crmApi.bootstrap(accessToken);
 | Platform | `/bootstrap`, `/auth/session`, `/permissions/*`, `/lookups/:kind`, `/notifications`, `/platform/status` |
 | Audit | `/audit`, `/audit/:id` |
 | Admin (staff) | `/admin/audit`, `/admin/audit-logs`, `/admin/monitoring/*`, `/admin/bridge/sync` |
-| Command | `/overview`, `/pipeline/board`, `/accounts`, `/contacts`, `/leads` |
+| Command | `/overview`, `/pipeline/board`, `/accounts`, `/contacts`, `/leads`, `/accounts/duplicates`, `POST /accounts/:id/merge`, `/contacts/duplicates`, `POST /contacts/:id/merge` |
 | Sales | `/deals`, `/deals/:id/won`, `/deals/forecast`, `/quotes`, `/quotes/:id/send`, `/quotes/:id/sign`, `/activities`, `/activities/stream` |
 | Marketing OS | `/marketing/hub`, `/segments`, `/journeys`, `/personas`, `/events`, `/content/assets`, `/email/sends`, `/social/posts`, `/seo/keywords`, `/marketing/budget`, `/mqls`, `/brand-kit`, `/campaigns`, `/marketing/demand-gen` |
 | Engagement | `/tickets`, `/loyalty/*`, `/loyalty/tier-rules` |

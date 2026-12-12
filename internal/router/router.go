@@ -140,6 +140,10 @@ func registerModuleRecordRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 
 func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/accounts", auth.RequirePerm("accounts.read"), api.ListAccounts)
+	// Duplicate review: the static segment wins over /accounts/:id in gin.
+	// Merging deletes the duplicates, so it needs both update and delete.
+	v1.GET("/accounts/duplicates", auth.RequirePerm("accounts.read"), api.ListAccountDuplicates)
+	v1.POST("/accounts/:id/merge", auth.RequirePerm("accounts.update"), auth.RequirePerm("accounts.delete"), api.MergeAccounts)
 	v1.POST("/accounts", auth.RequirePerm("accounts.create"), api.CreateAccount)
 	v1.GET("/accounts/:id", auth.RequirePerm("accounts.read"), api.GetAccount)
 	v1.GET("/accounts/:id/360", auth.RequirePerm("accounts.read"), api.GetAccount360)
@@ -147,6 +151,8 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.DELETE("/accounts/:id", auth.RequirePerm("accounts.delete"), api.DeleteAccount)
 
 	v1.GET("/contacts", auth.RequirePerm("contacts.read"), api.ListContacts)
+	v1.GET("/contacts/duplicates", auth.RequirePerm("contacts.read"), api.ListContactDuplicates)
+	v1.POST("/contacts/:id/merge", auth.RequirePerm("contacts.update"), auth.RequirePerm("contacts.delete"), api.MergeContacts)
 	v1.POST("/contacts", auth.RequirePerm("contacts.create"), api.CreateContact)
 	v1.GET("/contacts/:id", auth.RequirePerm("contacts.read"), api.GetContact)
 	v1.PATCH("/contacts/:id", auth.RequirePerm("contacts.update"), api.PatchContact)
