@@ -232,6 +232,152 @@ OAuth callbacks (browser redirect from Google/Microsoft):
 **Sales rep scoping:** when role is `sales_rep`, list endpoints auto-filter
 by `claims.Email` as owner.
 
+### 5.3.1 Commissions
+
+| Method | Path | Permission |
+|---|---|---|
+| GET | `/commission-plans` | `commissions.read` |
+| POST / PATCH / DELETE | `/commission-plans[/:id]` | `commissions.manage` |
+| GET | `/commissions?period=YYYY-MM&owner_id=&status=` | `commissions.read` |
+| GET | `/commissions/summary?period=YYYY-MM` | `commissions.read` |
+| POST | `/commissions/:id/approve` | `commissions.manage` |
+| POST | `/commissions/pay` `{"ids":[…],"payout_ref":"…"}` | `commissions.manage` |
+| POST | `/commissions/sync` | `commissions.manage` |
+
+**Tiers (0024).** A plan may carry `tiers`: `[{threshold_pct, rate_pct}]`.
+The response always includes `tiers` (`[]` when the plan is flat), sorted
+ascending by threshold. On POST/PATCH, thresholds must be unique and in
+0–1000, and rates in 0–100; anything else is a 400. `null` or `[]` clears the
+tiers. When a deal is won:
+
+- `attainment_pct` = the owner's won amount in the calendar quarter of
+  `won_at`, counting deals up to and including this one, divided by the
+  owner's sales target for that quarter, × 100.
+  - "Won" and the quarter window follow `/sales-targets/progress`.
+  - The target is the owner's `active` `crm_sales_targets` rows for
+    `YYYY-Qn` with `target_usd > 0`, summed.
+- Targets exist in USD only. A deal in another currency therefore has no
+  comparable target and gets the flat rate; amounts are never converted.
+- The rate is the `rate_pct` of the highest tier whose
+  `threshold_pct ≤ attainment_pct`.
+- The plan's flat `rate_pct` applies when there are no tiers, no comparable
+  target, or no tier is reached.
+
+Accruals carry `tier_threshold_pct` and `attainment_pct`:
+
+- `tier_threshold_pct` is the tier that applied; `null` means the flat rate
+  applied.
+- `attainment_pct` is `null` when attainment was not computed, i.e. the plan
+  has no tiers or there was no comparable target.
+
+Both fields are recomputed while the accrual is still `accrued`, with
+attainment taken as of the original won time. They are frozen once the
+accrual is approved.
+
+- Lists and the summary use the `{data, meta}` envelope; approve returns the
+  accrual, pay returns `{data: [accruals]}`, sync returns
+  `{scanned, created, no_plan}`.
+- Money is a JSON number in the deal's currency (`currency` on every row).
+  The summary is one row per owner per currency; never add across currencies.
+- `owner_id` is the deal owner's email (the CRM stores no other owner id);
+  `owner_name` currently echoes it.
+- An accrual is written when a deal becomes won (any path: PATCH, `/stage`,
+  `/won`, create-as-won, `/sync`). Reopen/lost/delete reverses accrued and
+  approved rows; paid rows are never reversed by the system.
+- Without `commissions.manage`, a `sales_rep` sees only their own accruals.
+- 409: pay with any id not `approved`; approve a non-`accrued` row; delete a
+  plan an accrual references (deactivate with `PATCH {"active": false}`).
+
+### 5.3.2 Deal workspace (0023)
+
+**Deal fields.** `GET /deals` and `GET /deals/:id` now also return the fields
+below; `POST /deals` and `PATCH /deals/:id` accept the writable ones. PATCH is
+sparse; `null` or `""` clears a nullable field.
+
+| Field | Type | Notes |
+|---|---|---|
+| `next_step` | string \| null | |
+| `next_step_due` | `"YYYY-MM-DD"` \| null | 400 if not a date |
+| `forecast_category` | `pipeline` \| `best_case` \| `commit` \| `closed` \| `omitted` | Effective value. When never set it is derived: won/lost → `closed`; probability ≥ 70 → `commit`; ≥ 40 → `best_case`; else `pipeline`. Send `null` to go back to derived. |
+| `forecast_category_set` | bool | Read-only. true when a user chose the category. |
+| `lost_reason` | string \| null | Cleared automatically when the deal leaves `lost`. |
+| `won_at`, `lost_at` | RFC 3339 \| null | Read-only. `won_at` is set when a deal is created already won, and is kept (not re-stamped) when it is marked won again. |
+| `closed_at` | RFC 3339 \| null | Read-only. `won_at`, else `lost_at`. |
+| `line_items` | array (never null) | `{id, product, description, quantity, unit_price, discount_pct, term_months \| null, total}`. `id` is assigned when omitted; `total` is computed by the server: quantity × unit_price × (1 − discount_pct/100), rounded to 2 dp. When the array is non-empty, `amount` is the sum of totals and any client `amount` is ignored, also on a later PATCH that sends only `amount`. Sending `[]` clears the breakdown and lets `amount` be set directly again. |
+
+`close_date` keeps its existing timestamp serialisation.
+
+**Mark lost.** `POST /deals/:id/lost` `{reason}` (`deals.update`). `reason` is
+required (400 if blank). Moves the deal to `lost` through the same store path
+and transaction as `PATCH /deals/:id/stage` (history row, commission reversal),
+then sets `lost_reason`. `lost_at` is kept if the deal was already lost. A
+sales rep gets 404 for another rep's deal. Returns the deal.
+
+**Change history.** `GET /deals/:id/history` (`deals.read`; reps only for their
+own deals) → `{data:[{changed_at, changed_by, field, from, to}]}`, newest
+first. One row per changed field per write, written in the write's
+transaction by create, PATCH, stage change, won, lost and lead conversion.
+Fields: `stage`, `amount`, `currency`, `close_date` (`"YYYY-MM-DD"`),
+`probability`, `forecast_category` (the effective value, so a probability
+change that moves the derived category also logs a row) and `owner`. On create
+every field with a value gets a row with `from: null`. `changed_by` is the
+token's name, else its email, else `system`. Deals edited only before 0023
+have no history.
+
+**Slippage / waterfall.** `GET /deals/slippage?period=YYYY-Qn[&owner=]`
+(`deals.read`; UTC calendar quarter, default the current one; 400 on a bad
+period; reps see only their own deals) →
+
+```json
+{"data":[{"currency":"USD","starting":0,"added":0,"pulled_in":0,"slipped_out":0,"won":0,"lost":0,"ending":0,
+          "starting_count":0,"added_count":0,"pulled_in_count":0,"slipped_out_count":0,
+          "won_count":0,"lost_count":0,"ending_count":0}],
+ "meta":{"total":1,"period":"2026-Q4","period_start":"2026-10-01","period_end":"2026-12-31","as_of":"<RFC 3339>"}}
+```
+
+Population: open (not won/lost) deals whose `close_date` is inside the
+quarter. The window runs from the quarter start to `as_of` = min(now, quarter
+end), replaying `crm_deal_history`:
+
+- `starting`: in the population at the quarter start.
+- `added`: created in the window with a close date in the quarter (a deal
+  created already won/lost counts here and then in won/lost). A deal
+  reopened from won/lost into the population also counts as added.
+- `pulled_in`: close date moved into the quarter from outside it. That is
+  usually from a later date, but a move from an earlier date or from no date
+  counts too.
+- `slipped_out`: close date moved from inside the quarter to outside it. That
+  is usually to a later date, but a move to an earlier date or a cleared date
+  counts too.
+- `won` / `lost`: left the population by being won / lost in the window.
+- `ending`: in the population at `as_of`. For the current quarter that is
+  "open and closing in the quarter now". For a past quarter it is the position
+  at quarter end. For a future quarter, starting = ending = today's position.
+
+Counts always reconcile: starting + added + pulled_in − slipped_out − won −
+lost = ending. Money is valued at each event: a won or lost exit at the closing
+amount, other moves at the amount before the move, ending at `as_of`. So money
+reconciles unless an amount or currency changed while the deal was in the
+population. **No history before 0023:** a deal without history rows is
+reconstructed from its current values. The exception is that a deal now won or
+lost counts as open until its `won_at` / `lost_at`.
+
+**Notification preferences.** `GET` / `PUT /notification-preferences`. Any
+authenticated user, for themselves only; there is no permission code (401
+without a token). The key is the token email, lower-cased, or the subject when
+the token has no email.
+
+```json
+{"data":{"events":{"deal_assigned":{"in_app":true,"email":false}, "deal_stage_changed":{…}, "deal_won":{…},
+  "deal_lost":{…}, "follow_up_due":{…}, "commission_approved":{…}, "commission_paid":{…}, "mention":{…}}}}
+```
+
+PUT takes `{"events":{…}}` with the same shape and returns the stored result.
+It answers 400 for an unknown top-level key, event or channel, or for a
+non-boolean value. The default is in_app true, email false. An event or
+channel left out of a PUT is stored at its default, because PUT replaces the
+whole set. Preferences are only stored: no delivery reads them yet.
+
 ### 5.4 Marketing
 
 | Area | Key routes |
@@ -258,8 +404,9 @@ Permissions follow `{module}.read|create|update|delete` per resource.
 |---|---|---|
 | GET/POST/PATCH/DELETE | `/activities` | `activities.*` |
 | GET | `/activities/stream` | `activities.read` (SSE) |
-| GET | `/exports/views/:page` | per page module |
-| GET | `/exports/jobs/:id` | per page module |
+| POST | `/exports/views/:page` | `exports.create` |
+| GET | `/exports/jobs/:id` | `exports.read` (requester only) |
+| GET | `/exports/jobs/:id/download` | `exports.read` (requester only) |
 | CRUD | `/tickets` | `tickets.*` |
 | CRUD | `/loyalty/*` | `loyalty.*` |
 
@@ -281,8 +428,8 @@ Permissions follow `{module}.read|create|update|delete` per resource.
 |---|---|---|
 | GET | `/insights/summary` | `insights.read` |
 | GET | `/insights/signals` | `insights.read` |
-| GET | `/ai/suggestions` | `ai.read` |
-| POST | `/ai/copilot/chat` | `ai.update` |
+| GET | `/ai/suggestions[?deal_id=]` | `ai.read` |
+| POST | `/ai/copilot/chat` | `ai.create` |
 
 ### 5.8 Audit
 
@@ -333,6 +480,80 @@ Response:
   "meta": { "total": 120, "limit": 50, "offset": 0 }
 }
 ```
+
+---
+
+## 6b. Exports, deal diagnostics, signals and copilot
+
+All four are confined to what the caller can see on the list endpoints: a
+`crm-sales-rep` sees only records they own (activities: theirs or on an
+account they own). A rep whose token has no email gets nothing.
+
+**Exports.** `POST /exports/views/:page {range, format}` builds the file in
+the request and answers `202` with the finished job. Pages: `dashboard` /
+`overview` (deals, accounts, leads, activities — a zip of CSVs), `forecasts`
+(open deals whose close date falls in the range), and one CSV each for
+`deals`, `accounts`, `contacts`, `leads`, `activities`, `quotes`, `tickets`.
+Ranges: `week`, `month`, `quarter`, `year` (calendar period to date, UTC;
+rows updated in it — activities by `occurred_at`) or `all`. Unknown page or
+range is `400`. Only CSV is produced; `format` is echoed as
+`requested_formats`.
+
+```json
+{"job_id":"<uuid>","id":"<uuid>","page":"deals","range":"all","formats":"csv","requested_formats":"xlsx",
+ "status":"completed","result_url":"/v1/exports/jobs/<uuid>/download","filename":"crm-deals-all-20261212.csv",
+ "size_bytes":1234,"row_counts":{"deals":12},"created_at":"…","completed_at":"…","eta_sec":0}
+```
+
+A failed job has `"status":"failed"`, `"error":"…"` and `"result_url":""`.
+`GET /exports/jobs/:id` returns the same fields (no `job_id`); download is
+`GET /exports/jobs/:id/download` (`Content-Disposition: attachment`). Both are
+`404` to anyone but the requester. Files are kept 7 days, then the download is
+`410` and the job shows `"expired":true`. The cap is 20 MiB.
+
+**Deal diagnostics.** `GET /ai/suggestions[?deal_id=][&limit=20]` — rules over
+deal data, no model. `deal_id` the caller cannot see is `404`.
+
+```json
+{"suggestions":[{"type":"close_date_passed","rule":"close_date_passed","severity":"high","priority":"high",
+  "title":"Close date passed: Big deal","reason":"The expected close date 2026-12-01 passed 11 days ago and the deal is still in proposal.",
+  "action":"Agree a new close date with the buyer, or mark the deal lost.",
+  "deal_id":"…","deal_name":"Big deal","account":"Acme","account_id":"…","stage":"proposal","owner":"rep@…",
+  "amount":5000,"currency":"USD","probability":58,"close_date":"2026-12-01"}],
+ "deals_checked":14,"rules":["close_date_passed","…"],"source":"rules","generated_at":"…","deal_id":"(when asked)"}
+```
+
+Rules: `close_date_passed` (high), `close_soon_early_stage` (lead/qualified
+closing within 14 days; high within 7), `no_close_date` (low),
+`no_recent_activity` (14 days medium, 30 high), `no_next_step` (nothing
+planned; medium in proposal/negotiation), `overdue_follow_up` (medium),
+`probability_stage_mismatch` (30+ points off the stage default; low),
+`missing_primary_contact` (low; medium when a late-stage deal's account has
+no contacts). Closed deals have none.
+
+**Signals.** `GET /insights/signals[?limit=20]`, computed on read:
+
+```json
+{"data":[{"id":"close_date_passed:<deal>","type":"close_date_passed","kind":"risk","strength":"high",
+  "signal":"Close date slipped: Big deal","reason":"…","action":"…","observed_at":"…",
+  "account_id":"…","account":"Acme","deal_id":"…","deal_name":"Big deal"}],"generated_at":"…"}
+```
+
+Types: `close_date_passed`, `deal_stalled` (no update or activity 30 days;
+high at 60), `account_gone_quiet` (open deals, no activity 30 days; high at
+60), `critical_ticket_open` (P1 or SLA breached), `quote_expired_unsigned`
+(risk); `engagement_up` (3+ activities in 7 days), `quote_awaiting_signature`
+(buying).
+
+**Copilot.** `POST /ai/copilot/chat {message}`:
+
+```json
+{"reply":"…model text…","source":"ai","actions":[{"label":"…","page":"deals","id":"<deal>","reason":"…","severity":"high"}]}
+{"reply":"","source":"unavailable","unavailable_reason":"not_configured|upstream_error|empty_reply",
+ "message":"The AI assistant is not available right now, …","actions":[…]}
+```
+
+`actions` come from the diagnostics above, never from the model.
 
 ---
 

@@ -49,3 +49,20 @@ func TestValidateRequiresJWKSURL(t *testing.T) {
 		t.Fatal("expected JWKS_URL requirement")
 	}
 }
+
+// The gateway has no /api/v1/ai-platform route, so the AI URL must never be
+// derived from PUBLIC_API_URL: explicit wins, production without one is
+// disabled, anything else uses the local dev port.
+func TestAIAPIURLIsNotDerivedFromTheGateway(t *testing.T) {
+	const internal = "http://iag-ai-platform.railway.internal:3007"
+	for _, c := range []struct{ env, explicit, want string }{
+		{"production", internal + "/", internal},
+		{"production", "", ""},
+		{"prod", "  ", ""},
+		{"development", "", "http://localhost:3007"},
+	} {
+		if got := aiAPIURL(c.env, c.explicit); got != c.want {
+			t.Errorf("aiAPIURL(%q, %q) = %q, want %q", c.env, c.explicit, got, c.want)
+		}
+	}
+}

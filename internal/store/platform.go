@@ -85,14 +85,22 @@ func (r *Repository) SetQuoteContractRef(ctx context.Context, quoteID, contractN
 }
 
 func (r *Repository) DeleteDeal(ctx context.Context, id string) error {
-	tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_deals WHERE id = $1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-	return nil
+	// Unpaid commission accruals are reversed with the deal; paid ones survive
+	// it (crm_commissions.deal_id is ON DELETE SET NULL, the row keeps its
+	// snapshot).
+	return r.WithinTx(ctx, func(ctx context.Context) error {
+		if err := r.reverseDealCommissions(ctx, id, "deal deleted"); err != nil {
+			return err
+		}
+		tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_deals WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		return nil
+	})
 }
 
 func (r *Repository) DeleteLead(ctx context.Context, id string) error {
@@ -289,40 +297,6 @@ func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int) ([]m
 		out = append(out, map[string]any{"kind": kind, "id": id, "label": label, "extra": extra})
 	}
 	return out, rows.Err()
-}
-
-func (r *Repository) CreateExportJob(ctx context.Context, id, page, rangeKey, formats string) error {
-	_, err := r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_export_jobs (id, page, range_key, formats, status, created_at)
-		VALUES ($1,$2,$3,$4,'queued',NOW())
-	`, id, page, rangeKey, formats)
-	return err
-}
-
-func (r *Repository) CompleteExportJob(ctx context.Context, id string) error {
-	_, err := r.db(ctx).Exec(ctx, `
-		UPDATE crm_export_jobs SET status = 'completed', completed_at = NOW(),
-			result_url = '/exports/' || id || '.zip'
-		WHERE id = $1
-	`, id)
-	return err
-}
-
-func (r *Repository) GetExportJob(ctx context.Context, id string) (map[string]any, error) {
-	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, page, range_key, formats, status, COALESCE(result_url,''), created_at, completed_at
-		FROM crm_export_jobs WHERE id = $1
-	`, id)
-	var jobID, page, rangeKey, formats, status, resultURL string
-	var created time.Time
-	var completed *time.Time
-	if err := row.Scan(&jobID, &page, &rangeKey, &formats, &status, &resultURL, &created, &completed); err != nil {
-		return nil, err
-	}
-	return map[string]any{
-		"id": jobID, "page": page, "range": rangeKey, "formats": formats,
-		"status": status, "result_url": resultURL, "created_at": created, "completed_at": completed,
-	}, nil
 }
 
 func (r *Repository) CreateSEOAuditJob(ctx context.Context, id, url string) error {

@@ -48,13 +48,20 @@ func New(opts Options) *gin.Engine {
 		v1.Use(opts.PlatformAuth.AttachPrincipal())
 	}
 	v1.Use(middleware.RequestAudit(opts.Repo))
+	// Who made a change, for store-level history (crm_deal_history.changed_by).
+	v1.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(store.WithActor(c.Request.Context(), auth.ActorName(c)))
+		c.Next()
+	})
 	v1.Use(middleware.ResolveLegacyID(opts.Repo))
 
 	registerPlatformRoutes(v1, api)
 	registerDashboardRoutes(v1, api)
+	registerDealWorkspaceRoutes(v1, api)
 	registerModuleRecordRoutes(v1, api)
 	registerExternalRoutes(v1, api)
 	registerSalesRoutes(v1, api)
+	registerCommissionRoutes(v1, api)
 	registerMarketingRoutes(v1, api)
 	registerEngagementRoutes(v1, api)
 	registerBridgeRoutes(v1, api)
@@ -88,6 +95,24 @@ func registerDashboardRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.POST("/sales-targets", auth.RequirePerm("deals.update"), api.CreateSalesTarget)
 	v1.PATCH("/sales-targets/:id", auth.RequirePerm("deals.update"), api.PatchSalesTarget)
 	v1.DELETE("/sales-targets/:id", auth.RequirePerm("deals.update"), api.DeleteSalesTarget)
+}
+
+// registerCommissionRoutes: plans, accruals on won deals, approval and payout.
+// Reads need commissions.read (reps see only their own accruals; see
+// handlers.commissionScope); every write needs commissions.manage.
+func registerCommissionRoutes(v1 *gin.RouterGroup, api *handlers.API) {
+	read := auth.RequirePerm(handlers.PermCommissionsRead)
+	manage := auth.RequirePerm(handlers.PermCommissionsManage)
+	v1.GET("/commission-plans", read, api.ListCommissionPlans)
+	v1.POST("/commission-plans", manage, api.CreateCommissionPlan)
+	v1.PATCH("/commission-plans/:id", manage, api.PatchCommissionPlan)
+	v1.DELETE("/commission-plans/:id", manage, api.DeleteCommissionPlan)
+
+	v1.GET("/commissions", read, api.ListCommissions)
+	v1.GET("/commissions/summary", read, api.CommissionSummary)
+	v1.POST("/commissions/pay", manage, api.PayCommissions)
+	v1.POST("/commissions/sync", manage, api.SyncCommissions)
+	v1.POST("/commissions/:id/approve", manage, api.ApproveCommission)
 }
 
 // registerExternalRoutes surfaces read-only data owned by other services:
@@ -234,6 +259,7 @@ func registerEngagementRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/activities/stream", auth.RequirePerm("activities.read"), api.ActivitiesStream)
 	v1.POST("/exports/views/:page", auth.RequirePerm("exports.create"), api.ExportView)
 	v1.GET("/exports/jobs/:id", auth.RequirePerm("exports.read"), api.GetExportJob)
+	v1.GET("/exports/jobs/:id/download", auth.RequirePerm("exports.read"), api.DownloadExport)
 	v1.GET("/tickets", auth.RequirePerm("tickets.read"), api.ListTickets)
 	v1.POST("/tickets", auth.RequirePerm("tickets.create"), api.CreateTicket)
 	v1.GET("/tickets/:id", auth.RequirePerm("tickets.read"), api.GetTicket)
@@ -355,4 +381,15 @@ func securityHeaders() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// registerDealWorkspaceRoutes: deal change history, mark-lost, the slippage
+// waterfall (0023), and the caller's own notification preferences. Deal routes
+// reuse the deal permission codes; preferences need only a valid token.
+func registerDealWorkspaceRoutes(v1 *gin.RouterGroup, api *handlers.API) {
+	v1.GET("/deals/slippage", auth.RequirePerm("deals.read"), api.GetDealSlippage)
+	v1.GET("/deals/:id/history", auth.RequirePerm("deals.read"), api.GetDealHistory)
+	v1.POST("/deals/:id/lost", auth.RequirePerm("deals.update"), api.MarkDealLost)
+	v1.GET("/notification-preferences", api.GetNotificationPreferences)
+	v1.PUT("/notification-preferences", api.PutNotificationPreferences)
 }
