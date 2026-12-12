@@ -39,6 +39,12 @@ func PermissionDescriptors() []PermissionDescriptor {
 		Name:        "campaigns.approve",
 		Description: "Approve campaigns pending CEO review",
 	})
+	// Commissions use read/manage rather than the CRUD quartet: approval and
+	// payout are one authority, and reps only ever read their own accruals.
+	out = append(out,
+		PermissionDescriptor{Name: "commissions.read", Description: "View commission plans and accruals"},
+		PermissionDescriptor{Name: "commissions.manage", Description: "Manage commission plans; approve and pay commissions"},
+	)
 	return out
 }
 

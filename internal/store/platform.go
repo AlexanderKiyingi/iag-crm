@@ -85,14 +85,22 @@ func (r *Repository) SetQuoteContractRef(ctx context.Context, quoteID, contractN
 }
 
 func (r *Repository) DeleteDeal(ctx context.Context, id string) error {
-	tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_deals WHERE id = $1`, id)
-	if err != nil {
-		return err
-	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
-	}
-	return nil
+	// Unpaid commission accruals are reversed with the deal; paid ones survive
+	// it (crm_commissions.deal_id is ON DELETE SET NULL, the row keeps its
+	// snapshot).
+	return r.WithinTx(ctx, func(ctx context.Context) error {
+		if err := r.reverseDealCommissions(ctx, id, "deal deleted"); err != nil {
+			return err
+		}
+		tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_deals WHERE id = $1`, id)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() == 0 {
+			return pgx.ErrNoRows
+		}
+		return nil
+	})
 }
 
 func (r *Repository) DeleteLead(ctx context.Context, id string) error {
