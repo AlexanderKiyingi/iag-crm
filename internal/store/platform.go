@@ -343,9 +343,10 @@ func (r *Repository) GetSEOAuditJob(ctx context.Context, id string) (map[string]
 	return out, nil
 }
 
-// LiveNotifications builds notifications from recent CRM activity. scope, when
-// set, applies the activity boundary (own activities, or on an account the
-// caller owns) so a rep's bell does not show other reps' activity subjects.
+// LiveNotifications builds notifications from recent CRM activity.
+// scope, when set, applies the activity boundary (own activities, or on an
+// account the caller owns) so a rep's bell does not show other reps' activity
+// subjects.
 func (r *Repository) LiveNotifications(ctx context.Context, limit int, scope string) ([]models.Notification, error) {
 	if limit <= 0 {
 		limit = 9
