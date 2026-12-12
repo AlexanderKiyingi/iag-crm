@@ -165,3 +165,44 @@ func TestIntegration_CampaignPatchDatesAndBudget(t *testing.T) {
 		t.Errorf("blank budget did not clear it")
 	}
 }
+
+// The runner claimed every due enrolment whatever its journey's status, so a
+// draft journey's steps ran for anyone enrolled while it was being written.
+func TestIntegration_RunnerClaimsOnlyActiveJourneys(t *testing.T) {
+	pool := testPool(t)
+	ctx := context.Background()
+	if _, err := pool.Exec(ctx, `TRUNCATE crm_journeys CASCADE`); err != nil {
+		t.Fatalf("clean: %v", err)
+	}
+	repo := New(pool)
+	j, err := repo.CreateJourney(ctx, map[string]any{"name": "Nurture"})
+	if err != nil {
+		t.Fatalf("create journey: %v", err)
+	}
+	id, _ := j["id"].(string)
+	if _, err := repo.EnrollInJourney(ctx, id, EnrollInput{SubjectEmail: "a@example.com", SubjectName: "A"}); err != nil {
+		t.Fatalf("enroll: %v", err)
+	}
+	if _, err := pool.Exec(ctx, `UPDATE crm_journey_enrollments SET next_run_at = NOW() - INTERVAL '1 minute'`); err != nil {
+		t.Fatalf("make due: %v", err)
+	}
+
+	claimed, err := repo.ClaimDueEnrollments(ctx, 10)
+	if err != nil {
+		t.Fatalf("claim (draft): %v", err)
+	}
+	if len(claimed) != 0 {
+		t.Fatalf("claimed %d enrolment(s) of a draft journey", len(claimed))
+	}
+
+	if err := repo.ActivateJourney(ctx, id); err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	claimed, err = repo.ClaimDueEnrollments(ctx, 10)
+	if err != nil {
+		t.Fatalf("claim (active): %v", err)
+	}
+	if len(claimed) != 1 {
+		t.Fatalf("active journey: claimed %d, want 1", len(claimed))
+	}
+}
