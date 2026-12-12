@@ -135,6 +135,26 @@ func TestIntegration_WonDealWithReceivableRefusesReopen(t *testing.T) {
 	if _, err := repo.PatchDeal(ctx, deal.ID, map[string]any{"stage": "lost"}); !errors.Is(err, ErrDealARBooked) {
 		t.Fatalf("lose via patch: err=%v, want ErrDealARBooked", err)
 	}
+	// POST /deals/:id/lost (MarkDealLost, from main's deal workspace) goes
+	// through SetDealStage and is refused the same way.
+	if _, err := repo.MarkDealLost(ctx, deal.ID, "price"); !errors.Is(err, ErrDealARBooked) {
+		t.Fatalf("lose via MarkDealLost: err=%v, want ErrDealARBooked", err)
+	}
+	// A refused move rolls back with the history write: the only stage row is
+	// the negotiation -> won one.
+	hist, err := repo.ListDealHistory(ctx, deal.ID)
+	if err != nil {
+		t.Fatalf("history: %v", err)
+	}
+	stageRows := 0
+	for _, h := range hist {
+		if h.Field == "stage" {
+			stageRows++
+		}
+	}
+	if stageRows != 2 { // creation (to negotiation) + won
+		t.Fatalf("stage history rows = %d, want 2: %+v", stageRows, hist)
+	}
 	if _, err := repo.PatchDeal(ctx, deal.ID, map[string]any{"stage": "won", "notes": "still won"}); err != nil {
 		t.Fatalf("re-saving a won deal must still work: %v", err)
 	}

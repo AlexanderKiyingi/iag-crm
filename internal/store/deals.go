@@ -11,18 +11,28 @@ import (
 	"github.com/iag/crm/backend/internal/models"
 )
 
+// dealColumns is the select list scanDeal reads, in order.
+const dealColumns = `id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
+		       description, source, dms_linked, close_date, notes, finance_ar_ref, attrs, created_at, updated_at,
+		       next_step, next_step_due, forecast_category, lost_reason, won_at, lost_at, line_items`
+
 func scanDeal(row pgx.Row) (models.Deal, error) {
 	var d models.Deal
 	var accountID *string
 	var closeDate *time.Time
 	var financeAR *string
 	var attrs []byte
+	var nextStepDue *time.Time
+	var forecast *string
+	var lineItems []byte
 	err := row.Scan(
 		&d.ID, &d.Name, &accountID, &d.Account, &d.Stage, &d.Probability, &d.Owner,
 		&d.Currency, &d.Amount, &d.AmountDisplay, &d.Description, &d.Source, &d.DmsLinked,
 		&closeDate, &d.Notes, &financeAR, &attrs, &d.CreatedAt, &d.UpdatedAt,
+		&d.NextStep, &nextStepDue, &forecast, &d.LostReason, &d.WonAt, &d.LostAt, &lineItems,
 	)
 	d.Attrs = decodeAttrs(attrs)
+	fillDealWorkspace(&d, nextStepDue, forecast, lineItems)
 	if financeAR != nil {
 		d.FinanceARRef = *financeAR
 	}
@@ -81,8 +91,7 @@ func (r *Repository) ListDeals(ctx context.Context, opts ListOpts) ([]models.Dea
 	}
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
-		       description, source, dms_linked, close_date, notes, finance_ar_ref, attrs, created_at, updated_at
+		SELECT `+dealColumns+`
 		FROM crm_deals WHERE `+whereSQL+` ORDER BY updated_at DESC LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1), args...)
 	if err != nil {
 		return nil, 0, err
@@ -101,8 +110,7 @@ func (r *Repository) ListDeals(ctx context.Context, opts ListOpts) ([]models.Dea
 
 func (r *Repository) GetDeal(ctx context.Context, id string) (models.Deal, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
-		       description, source, dms_linked, close_date, notes, finance_ar_ref, attrs, created_at, updated_at
+		SELECT `+dealColumns+`
 		FROM crm_deals WHERE id = $1
 	`, id)
 	return scanDeal(row)
@@ -126,9 +134,32 @@ type DealInput struct {
 	// Attrs carries client fields with no promoted column (linked sales order,
 	// …). See db/migrations/0008_entity_attrs.sql.
 	Attrs map[string]any `json:"attrs"`
+	// Workspace fields (0023). Blank strings store NULL.
+	NextStep         string     `json:"next_step"`
+	NextStepDue      *time.Time `json:"next_step_due"`
+	ForecastCategory string     `json:"forecast_category"`
+	LostReason       string     `json:"lost_reason"`
+	// LineItems, when non-empty, replace Amount with the sum of their totals.
+	LineItems []DealLineItemInput `json:"line_items"`
 }
 
+// CreateDeal inserts a deal and writes its creation history in one
+// transaction (trackDealWrite).
 func (r *Repository) CreateDeal(ctx context.Context, in DealInput) (models.Deal, error) {
+	return r.trackDealWrite(ctx, "", func(ctx context.Context, _ *models.Deal) (models.Deal, error) {
+		return r.createDealRow(ctx, in)
+	})
+}
+
+func (r *Repository) createDealRow(ctx context.Context, in DealInput) (models.Deal, error) {
+	items, itemsTotal, err := NormalizeDealLineItems(in.LineItems, r.NewID)
+	if err != nil {
+		return models.Deal{}, err
+	}
+	if len(items) > 0 {
+		// The breakdown is authoritative; a client-sent amount is ignored.
+		in.Amount = itemsTotal
+	}
 	id := r.NewID()
 	accountID := in.AccountID
 	accountName := in.Account
@@ -152,18 +183,31 @@ func (r *Repository) CreateDeal(ctx context.Context, in DealInput) (models.Deal,
 		in.AmountDisplay = formatAmount(in.Currency, in.Amount)
 	}
 	now := time.Now().UTC()
-	_, err := r.db(ctx).Exec(ctx, `
+	// A deal created already won (or lost) is closed now: won_at / lost_at were
+	// left NULL here, so it never showed in won-in-period reads and the
+	// commission accrual on feat/commissions fell back to updated_at.
+	var wonAt, lostAt *time.Time
+	switch in.Stage {
+	case models.DealStageWon:
+		wonAt = &now
+	case models.DealStageLost:
+		lostAt = &now
+	}
+	_, err = r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_deals (
 			id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
-			description, source, dms_linked, close_date, notes, attrs, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17)
+			description, source, dms_linked, close_date, notes, attrs, created_at, updated_at,
+			next_step, next_step_due, forecast_category, lost_reason, won_at, lost_at, line_items
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17,$18,$19,$20,$21,$22,$23,$24)
 	`, id, in.Name, nullStr(accountID), accountName, in.Stage, in.Probability, in.Owner,
 		in.Currency, in.Amount, in.AmountDisplay, in.Description, in.Source, in.DmsLinked, in.CloseDate, in.Notes,
-		encodeAttrs(in.Attrs), now)
+		encodeAttrs(in.Attrs), now,
+		nullStr(strings.TrimSpace(in.NextStep)), in.NextStepDue, nullStr(strings.TrimSpace(in.ForecastCategory)),
+		nullStr(strings.TrimSpace(in.LostReason)), wonAt, lostAt, encodeLineItems(items))
 	if err != nil {
 		return models.Deal{}, err
 	}
-	return r.GetDeal(ctx, id)
+	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
 func stageDefaultProbability(stage string) int {
@@ -185,7 +229,18 @@ func stageDefaultProbability(stage string) int {
 	}
 }
 
+// PatchDeal applies a sparse patch and writes the change history in the same
+// transaction (trackDealWrite).
 func (r *Repository) PatchDeal(ctx context.Context, id string, patch map[string]any) (models.Deal, error) {
+	return r.trackDealWrite(ctx, id, func(ctx context.Context, before *models.Deal) (models.Deal, error) {
+		if err := r.prepareDealPatch(patch, before); err != nil {
+			return models.Deal{}, err
+		}
+		return r.patchDealRow(ctx, id, patch)
+	})
+}
+
+func (r *Repository) patchDealRow(ctx context.Context, id string, patch map[string]any) (models.Deal, error) {
 	sets := []string{"updated_at = NOW()"}
 	args := []any{}
 	i := 1
@@ -213,6 +268,19 @@ func (r *Repository) PatchDeal(ctx context.Context, id string, patch map[string]
 	}
 	if v, ok := patch["dms_linked"].(bool); ok {
 		add("dms_linked", v)
+	}
+	// Workspace fields (0023): null or "" clears. Values were validated by the
+	// handler and normalised by prepareDealPatch.
+	for _, col := range []string{"next_step", "forecast_category", "lost_reason"} {
+		if v, ok := patch[col]; ok {
+			add(col, patchText(v))
+		}
+	}
+	if v, ok := patch["next_step_due"]; ok {
+		add("next_step_due", parsePatchTime(v))
+	}
+	if v, ok := patch["line_items"].([]models.DealLineItem); ok {
+		add("line_items", encodeLineItems(v))
 	}
 	// close_date was create-only: a deal's expected close could be set once and
 	// never corrected, and the UI's edit form silently discarded it.
@@ -267,10 +335,24 @@ func (r *Repository) PatchDeal(ctx context.Context, id string, patch map[string]
 	if err != nil {
 		return models.Deal{}, err
 	}
-	return r.GetDeal(ctx, id)
+	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
+// SetDealStage moves a deal to stage and writes the change history in the same
+// transaction (trackDealWrite). POST /deals/:id/won and /deals/:id/lost come
+// through here too.
 func (r *Repository) SetDealStage(ctx context.Context, id, stage string) (models.Deal, error) {
+	return r.trackDealWrite(ctx, id, func(ctx context.Context, _ *models.Deal) (models.Deal, error) {
+		return r.setDealStageRow(ctx, id, stage)
+	})
+}
+
+// setDealStageRow applies the stage move. Close dates and probability follow
+// stageTransitionSets, the same rules PATCH uses; a won deal with a booked
+// finance receivable cannot leave won (guardDealReopen). It runs inside
+// trackDealWrite's transaction, so the guard's row lock, the update, the
+// commission hook and the history row commit together.
+func (r *Repository) setDealStageRow(ctx context.Context, id, stage string) (models.Deal, error) {
 	if err := r.guardDealReopen(ctx, id, stage); err != nil {
 		return models.Deal{}, err
 	}
@@ -282,7 +364,7 @@ func (r *Repository) SetDealStage(ctx context.Context, id, stage string) (models
 	if err != nil {
 		return models.Deal{}, err
 	}
-	return r.GetDeal(ctx, id)
+	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
 // stageTransitionSets returns the SET fragments that keep won_at, lost_at and

@@ -235,35 +235,3 @@ func (r *Repository) InsightsSummary(ctx context.Context) (map[string]any, error
 		"at_risk_exposure_usd": exposure,
 	}, nil
 }
-
-// AISuggestions lists follow-up prompts for the largest late-stage deals.
-// scope, when set, confines them to that owner's deals: these are deal rows
-// (id, name, account), and the copilot also feeds them to the model.
-func (r *Repository) AISuggestions(ctx context.Context, scope string) ([]map[string]any, error) {
-	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, name, account_name, stage, amount FROM crm_deals
-		WHERE stage IN ('negotiation','proposal') AND ($1 = '' OR owner = $1)
-		ORDER BY amount DESC LIMIT 5
-	`, scope)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []map[string]any
-	priority := []string{"high", "medium", "low"}
-	i := 0
-	for rows.Next() {
-		var id, name, account, stage string
-		var amount float64
-		if err := rows.Scan(&id, &name, &account, &stage, &amount); err != nil {
-			return nil, err
-		}
-		p := priority[i%len(priority)]
-		out = append(out, map[string]any{
-			"type": "deal_risk", "title": "Follow up: " + name, "deal_id": id,
-			"account": account, "stage": stage, "priority": p,
-		})
-		i++
-	}
-	return out, rows.Err()
-}

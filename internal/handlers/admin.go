@@ -197,15 +197,6 @@ func (h *API) PlatformStatus(c *gin.Context) {
 	c.JSON(http.StatusOK, body)
 }
 
-func (h *API) InsightsSignals(c *gin.Context) {
-	items, err := h.Repo.ListBuyingSignals(c.Request.Context(), 20)
-	if err != nil {
-		apierr.JSONStatus(c, http.StatusInternalServerError, "signals failed")
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"data": items})
-}
-
 func (h *API) GetLoyaltyTierRules(c *gin.Context) {
 	rules, err := h.Repo.GetLoyaltyTierRules(c.Request.Context())
 	if err != nil {

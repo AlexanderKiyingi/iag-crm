@@ -130,11 +130,57 @@ type Deal struct {
 	Notes         string     `json:"notes,omitempty"`
 	FinanceARRef  string     `json:"finance_ar_ref,omitempty"`
 	AgeDays       int        `json:"age_days,omitempty"`
+	// Workspace fields (db/migrations/0023_deal_fields_history.sql). Always
+	// serialised, null when unset, so the client can tell "empty" from "absent".
+	NextStep    *string `json:"next_step"`
+	NextStepDue *string `json:"next_step_due"` // YYYY-MM-DD
+	// ForecastCategory is the effective category: the user's choice when
+	// ForecastCategorySet, otherwise derived from stage and probability.
+	ForecastCategory    string         `json:"forecast_category"`
+	ForecastCategorySet bool           `json:"forecast_category_set"`
+	LostReason          *string        `json:"lost_reason"`
+	WonAt               *time.Time     `json:"won_at"`
+	LostAt              *time.Time     `json:"lost_at"`
+	ClosedAt            *time.Time     `json:"closed_at"` // won_at, else lost_at
+	LineItems           []DealLineItem `json:"line_items"`
 	// Attrs is free-form overflow for client fields this service has no promoted
 	// column for. See db/migrations/0008_entity_attrs.sql.
 	Attrs     map[string]any `json:"attrs,omitempty"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+// Forecast categories for Deal.ForecastCategory.
+const (
+	ForecastPipeline = "pipeline"
+	ForecastBestCase = "best_case"
+	ForecastCommit   = "commit"
+	ForecastClosed   = "closed"
+	ForecastOmitted  = "omitted"
+)
+
+var ForecastCategories = []string{ForecastPipeline, ForecastBestCase, ForecastCommit, ForecastClosed, ForecastOmitted}
+
+// DealLineItem is one product line on a deal. Total is computed by the server:
+// quantity × unit_price × (1 − discount_pct/100), rounded to 2 dp.
+type DealLineItem struct {
+	ID          string  `json:"id"`
+	Product     string  `json:"product"`
+	Description string  `json:"description"`
+	Quantity    float64 `json:"quantity"`
+	UnitPrice   float64 `json:"unit_price"`
+	DiscountPct float64 `json:"discount_pct"`
+	TermMonths  *int    `json:"term_months"`
+	Total       float64 `json:"total"`
+}
+
+// DealHistoryEntry is one changed field of one deal write.
+type DealHistoryEntry struct {
+	ChangedAt time.Time `json:"changed_at"`
+	ChangedBy string    `json:"changed_by"`
+	Field     string    `json:"field"`
+	From      any       `json:"from"`
+	To        any       `json:"to"`
 }
 
 type QuoteLineItem struct {

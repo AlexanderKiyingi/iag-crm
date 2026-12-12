@@ -157,6 +157,12 @@ func main() {
 		ServiceClientID: saCfg.ClientID, ServiceSecret: saCfg.Secret,
 		Audience: cfg.AIAudience,
 	})
+	if aiClient.Enabled() {
+		slog.Info("ai copilot upstream", "url", aiClient.BaseURL(), "audience", cfg.AIAudience,
+			"service_auth", saCfg.Secret != "")
+	} else {
+		slog.Warn("ai copilot disabled: AI_API_URL is not set (production: http://iag-ai-platform.railway.internal:3007)")
+	}
 	bridgeSvc := &bridge.Service{Repo: repo, DMS: dmsClient}
 	integrationsSvc := integrations.New(repo, integrations.Config{
 		GoogleRedirectURL:    cfg.GoogleOAuthRedirectURL,
