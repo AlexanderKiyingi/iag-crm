@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,88 +14,189 @@ type LookupItem struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Extra string `json:"extra,omitempty"`
+	// Detail tells apart two records that share a label (two "Acme Ltd"
+	// accounts): the account code or email, a contact's email. Empty for kinds
+	// whose labels are unique by construction (the DISTINCT vocabularies).
+	Detail string `json:"detail,omitempty"`
 }
 
-func (r *Repository) Lookups(ctx context.Context, kind string) ([]LookupItem, error) {
-	switch kind {
-	case "accounts":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(segment,'') FROM crm_accounts ORDER BY name LIMIT 200`)
-	case "contacts":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(account_name,'') FROM crm_contacts WHERE status <> 'inactive' ORDER BY name LIMIT 200`)
-	case "deals":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(account_name,'') FROM crm_deals ORDER BY updated_at DESC LIMIT 200`)
-	case "leads":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(company,'') FROM crm_leads ORDER BY updated_at DESC LIMIT 200`)
-	case "segments":
-		return r.lookupQuery(ctx, `SELECT id, name, '' FROM crm_segments ORDER BY name LIMIT 200`)
-	case "campaigns":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(campaign_type,'') FROM crm_campaigns ORDER BY name LIMIT 200`)
-	case "journeys":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(trigger,'') FROM crm_journeys ORDER BY name LIMIT 200`)
-	case "personas":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(buyer_role,'') FROM crm_personas ORDER BY name LIMIT 200`)
-	case "events":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(event_type,'') FROM crm_events ORDER BY name LIMIT 200`)
-	case "outlets":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(dms_ref,'') FROM crm_outlets ORDER BY name LIMIT 200`)
-	case "contentLib":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(asset_type,'') FROM crm_content_assets ORDER BY name LIMIT 200`)
-	case "territories":
-		// Label is the region string leads/rules match on; Extra keeps the territory name.
-		return r.lookupQuery(ctx, `
-			SELECT id,
-			       CASE WHEN TRIM(region) <> '' THEN region ELSE name END,
-			       name
-			FROM crm_territories
-			ORDER BY name
-			LIMIT 200`)
-	case "lead_sources":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(source)))
-			       TRIM(source), TRIM(source), ''
-			FROM crm_leads
-			WHERE TRIM(COALESCE(source, '')) <> ''
-			ORDER BY LOWER(TRIM(source)), updated_at DESC
-			LIMIT 100`)
-	case "quote_templates":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(template)))
-			       TRIM(template), TRIM(template), ''
-			FROM crm_quotes
-			WHERE TRIM(COALESCE(template, '')) <> ''
-			ORDER BY LOWER(TRIM(template)), updated_at DESC
-			LIMIT 100`)
-	case "incoterms":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(incoterms)))
-			       TRIM(incoterms), TRIM(incoterms), ''
-			FROM crm_quotes
-			WHERE TRIM(COALESCE(incoterms, '')) <> ''
-			ORDER BY LOWER(TRIM(incoterms)), updated_at DESC
-			LIMIT 50`)
-	case "payment_terms":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(payment_terms)))
-			       TRIM(payment_terms), TRIM(payment_terms), ''
-			FROM crm_quotes
-			WHERE TRIM(COALESCE(payment_terms, '')) <> ''
-			ORDER BY LOWER(TRIM(payment_terms)), updated_at DESC
-			LIMIT 50`)
-	default:
-		return nil, fmt.Errorf("unknown lookup kind: %s", kind)
+// LookupOpts narrows a lookup. The zero value is the historical behaviour: the
+// first page of the kind in its usual order, no filter.
+type LookupOpts struct {
+	// Q is a case-insensitive "contains" match on the label column, plus the
+	// code/email/company columns where the kind has them. Blank means no filter.
+	Q string
+	// Limit caps the rows returned. Zero means the kind's default; anything
+	// above MaxLookupLimit is clamped to it.
+	Limit int
+}
+
+// MaxLookupLimit is the most rows any single lookup call returns. A picker
+// that needs a record beyond it searches with Q rather than asking for more.
+const MaxLookupLimit = 200
+
+// lookupSpec is one kind's query, split so the optional search filter and the
+// limit can be added without each kind repeating them.
+type lookupSpec struct {
+	// cols selects exactly four text columns: id, label, extra, detail.
+	cols  string
+	from  string
+	where string
+	// order is the ORDER BY clause body. For DISTINCT ON kinds it must start
+	// with the DISTINCT ON expression.
+	order string
+	// distinctOn, when set, makes the query SELECT DISTINCT ON (distinctOn).
+	distinctOn string
+	// search lists the columns Q is matched against; the first is the label,
+	// which also ranks prefix matches first on non-DISTINCT kinds.
+	search []string
+	// limit is the default row cap when the caller sends none.
+	limit int
+}
+
+func distinctVocab(col, table string, limit int) lookupSpec {
+	trimmed := "TRIM(" + col + ")"
+	return lookupSpec{
+		cols:       trimmed + ", " + trimmed + ", '', ''",
+		from:       table,
+		where:      "TRIM(COALESCE(" + col + ", '')) <> ''",
+		distinctOn: "LOWER(" + trimmed + ")",
+		order:      "LOWER(" + trimmed + "), updated_at DESC",
+		search:     []string{col},
+		limit:      limit,
 	}
 }
 
-func (r *Repository) lookupQuery(ctx context.Context, q string) ([]LookupItem, error) {
-	rows, err := r.db(ctx).Query(ctx, q)
+var lookupSpecs = map[string]lookupSpec{
+	"accounts": {
+		cols:   `id, name, COALESCE(segment,''), COALESCE(NULLIF(BTRIM(code),''), NULLIF(BTRIM(email),''), '')`,
+		from:   "crm_accounts",
+		order:  "name",
+		search: []string{"name", "code", "email"},
+		limit:  200,
+	},
+	"contacts": {
+		cols:   `id, name, COALESCE(account_name,''), COALESCE(email,'')`,
+		from:   "crm_contacts",
+		where:  "status <> 'inactive'",
+		order:  "name",
+		search: []string{"name", "email", "account_name"},
+		limit:  200,
+	},
+	"deals": {
+		cols:   `id, name, COALESCE(account_name,''), ''`,
+		from:   "crm_deals",
+		order:  "updated_at DESC",
+		search: []string{"name", "account_name"},
+		limit:  200,
+	},
+	"leads": {
+		cols:   `id, name, COALESCE(company,''), COALESCE(email,'')`,
+		from:   "crm_leads",
+		order:  "updated_at DESC",
+		search: []string{"name", "company", "email"},
+		limit:  200,
+	},
+	"segments":   {cols: `id, name, '', ''`, from: "crm_segments", order: "name", search: []string{"name"}, limit: 200},
+	"campaigns":  {cols: `id, name, COALESCE(campaign_type,''), ''`, from: "crm_campaigns", order: "name", search: []string{"name"}, limit: 200},
+	"journeys":   {cols: `id, name, COALESCE(trigger,''), ''`, from: "crm_journeys", order: "name", search: []string{"name"}, limit: 200},
+	"personas":   {cols: `id, name, COALESCE(buyer_role,''), ''`, from: "crm_personas", order: "name", search: []string{"name"}, limit: 200},
+	"events":     {cols: `id, name, COALESCE(event_type,''), ''`, from: "crm_events", order: "name", search: []string{"name"}, limit: 200},
+	"outlets":    {cols: `id, name, COALESCE(dms_ref,''), ''`, from: "crm_outlets", order: "name", search: []string{"name", "dms_ref"}, limit: 200},
+	"contentLib": {cols: `id, name, COALESCE(asset_type,''), ''`, from: "crm_content_assets", order: "name", search: []string{"name"}, limit: 200},
+	"territories": {
+		// Label is the region string leads/rules match on; Extra keeps the territory name.
+		// The alias matters: Postgres names an unaliased CASE after its ELSE column
+		// ("name"), which made ORDER BY name ambiguous and failed every call.
+		cols:   `id, CASE WHEN TRIM(region) <> '' THEN region ELSE name END AS label, name, ''`,
+		from:   "crm_territories",
+		order:  "name",
+		search: []string{"region", "name"},
+		limit:  200,
+	},
+	"lead_sources":    distinctVocab("source", "crm_leads", 100),
+	"quote_templates": distinctVocab("template", "crm_quotes", 100),
+	"incoterms":       distinctVocab("incoterms", "crm_quotes", 50),
+	"payment_terms":   distinctVocab("payment_terms", "crm_quotes", 50),
+}
+
+// escapeLike makes user text literal inside an ILIKE pattern, so "50%" or
+// "a_b" match those characters rather than acting as wildcards. Postgres's
+// default LIKE escape character is the backslash.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// buildLookupSQL renders a spec plus options into SQL and its arguments.
+func buildLookupSQL(spec lookupSpec, opts LookupOpts) (string, []any) {
+	limit := spec.limit
+	if opts.Limit > 0 {
+		limit = opts.Limit
+	}
+	if limit > MaxLookupLimit {
+		limit = MaxLookupLimit
+	}
+
+	var where []string
+	if spec.where != "" {
+		where = append(where, spec.where)
+	}
+	var args []any
+	order := spec.order
+	q := strings.TrimSpace(opts.Q)
+	if q != "" && len(spec.search) > 0 {
+		args = append(args, "%"+escapeLike(q)+"%")
+		var ors []string
+		for _, col := range spec.search {
+			ors = append(ors, "COALESCE("+col+", '') ILIKE $1")
+		}
+		where = append(where, "("+strings.Join(ors, " OR ")+")")
+		if spec.distinctOn == "" {
+			// Names that start with what was typed come before names that merely
+			// contain it — "Ac" should put "Acme" above "Bactrian".
+			args = append(args, escapeLike(q)+"%")
+			order = "CASE WHEN COALESCE(" + spec.search[0] + ", '') ILIKE $2 THEN 0 ELSE 1 END, " + order
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("SELECT ")
+	if spec.distinctOn != "" {
+		b.WriteString("DISTINCT ON (" + spec.distinctOn + ") ")
+	}
+	b.WriteString(spec.cols)
+	b.WriteString(" FROM " + spec.from)
+	if len(where) > 0 {
+		b.WriteString(" WHERE " + strings.Join(where, " AND "))
+	}
+	b.WriteString(" ORDER BY " + order)
+	args = append(args, limit)
+	b.WriteString(fmt.Sprintf(" LIMIT $%d", len(args)))
+	return b.String(), args
+}
+
+// Lookups serves picker options for one kind. Without opts it is the first
+// page in the kind's usual order; opts.Q searches the whole table, which is how
+// a picker reaches a record past the first page.
+func (r *Repository) Lookups(ctx context.Context, kind string, opts LookupOpts) ([]LookupItem, error) {
+	spec, ok := lookupSpecs[kind]
+	if !ok {
+		return nil, fmt.Errorf("unknown lookup kind: %s", kind)
+	}
+	q, args := buildLookupSQL(spec, opts)
+	return r.lookupQuery(ctx, q, args...)
+}
+
+func (r *Repository) lookupQuery(ctx context.Context, q string, args ...any) ([]LookupItem, error) {
+	rows, err := r.db(ctx).Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []LookupItem
+	out := []LookupItem{}
 	for rows.Next() {
 		var it LookupItem
-		if err := rows.Scan(&it.ID, &it.Label, &it.Extra); err != nil {
+		if err := rows.Scan(&it.ID, &it.Label, &it.Extra, &it.Detail); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
@@ -205,7 +307,7 @@ func (r *Repository) CreatePersona(ctx context.Context, in map[string]any) (map[
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_personas (id, name, buyer_role, region, seniority, content_tags, story, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
-	`, id, str(in, "name"), str(in, "buyer_role"), str(in, "region"), str(in, "seniority"), str(in, "content_tags"), str(in, "story"))
+	`, id, str(in, "name"), str(in, "buyer_role"), str(in, "region"), str(in, "seniority"), tags(in, "content_tags"), str(in, "story"))
 	if err != nil {
 		return nil, err
 	}
@@ -218,10 +320,22 @@ func (r *Repository) ListEvents(ctx context.Context, opts ListOpts) ([]map[strin
 
 func (r *Repository) CreateEvent(ctx context.Context, in map[string]any) (map[string]any, error) {
 	id := r.NewID()
+	// starts_on / ends_on are listed and shown but were read by neither create
+	// nor PATCH, so an event's dates could never be set.
+	var dates [2]any
+	for n, k := range []string{"starts_on", "ends_on"} {
+		if v, ok := in[k].(string); ok {
+			d, err := parseDateField(k, v)
+			if err != nil {
+				return nil, err
+			}
+			dates[n] = d
+		}
+	}
 	_, err := r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_events (id, name, event_type, city, budget_usd, mql_target, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())
-	`, id, str(in, "name"), str(in, "type"), str(in, "city"), num(in, "budget_usd"), intNum(in, "mql_target"))
+		INSERT INTO crm_events (id, name, event_type, city, budget_usd, mql_target, starts_on, ends_on, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW())
+	`, id, str(in, "name"), str(in, "type"), str(in, "city"), num(in, "budget_usd"), intNum(in, "mql_target"), dates[0], dates[1])
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +351,7 @@ func (r *Repository) CreateContentAsset(ctx context.Context, in map[string]any) 
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_content_assets (id, name, asset_type, format, tags, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
-	`, id, str(in, "name"), str(in, "type"), str(in, "format"), str(in, "tags"))
+	`, id, str(in, "name"), str(in, "type"), str(in, "format"), tags(in, "tags"))
 	if err != nil {
 		return nil, err
 	}
@@ -345,12 +459,24 @@ func (r *Repository) CreateSEOKeyword(ctx context.Context, in map[string]any) (m
 }
 
 func (r *Repository) ListBudgetPlans(ctx context.Context, opts ListOpts) ([]map[string]any, int, error) {
-	return r.listGeneric(ctx, "crm_budget_plans", opts, "name, quarter, owner, channels, mql_target, sql_target, won_target")
+	return r.listGeneric(ctx, "crm_budget_plans", opts, BudgetPlanCols)
 }
 
 func (r *Repository) CreateBudgetPlan(ctx context.Context, in map[string]any) (map[string]any, error) {
+	if q := str(in, "quarter"); q != "" && !ValidQuarter(q) {
+		return nil, invalidField("quarter", "must look like 2027-Q1 or Q1 2027")
+	}
+	// channels defaults to {} (it used to be stored as JSON null when absent)
+	// and must be an object of non-negative numbers, the shape every read sums.
+	ch := []byte("{}")
+	if raw, ok := in["channels"]; ok && raw != nil {
+		v, err := coerceField(PatchField{Key: "channels", Kind: FieldJSONMerge}, raw)
+		if err != nil {
+			return nil, err
+		}
+		ch = []byte(v.(string))
+	}
 	id := r.NewID()
-	ch, _ := json.Marshal(in["channels"])
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_budget_plans (id, name, quarter, owner, channels, mql_target, sql_target, won_target, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW())
@@ -501,6 +627,13 @@ func str(m map[string]any, k string) string {
 	return ""
 }
 
+// tags reads a tag field sent either as the stored comma-separated string or
+// as an array of strings; anything else is "".
+func tags(m map[string]any, k string) string {
+	s, _ := tagsValue(m[k])
+	return s
+}
+
 func num(m map[string]any, k string) float64 {
 	switch v := m[k].(type) {
 	case float64:
@@ -551,4 +684,80 @@ func (r *Repository) listGeneric(ctx context.Context, table string, opts ListOpt
 		out = append(out, row)
 	}
 	return out, total, rows.Err()
+}
+
+// BudgetPlanCols is what every budget-plan read returns.
+const BudgetPlanCols = "name, quarter, owner, channels, mql_target, sql_target, won_target, published_at, publish_ref"
+
+var budgetPlanFields = []PatchField{
+	{Key: "name", Col: "name", Kind: FieldText},
+	{Key: "quarter", Col: "quarter", Kind: FieldText},
+	{Key: "owner", Col: "owner", Kind: FieldText},
+	{Key: "channels", Col: "channels", Kind: FieldJSONMerge},
+	{Key: "mql_target", Col: "mql_target", Kind: FieldInt},
+	{Key: "sql_target", Col: "sql_target", Kind: FieldInt},
+	{Key: "won_target", Col: "won_target", Kind: FieldNumRequired},
+}
+
+// budgetPlanFinanceKeys are the fields finance received on publish.
+var budgetPlanFinanceKeys = []string{"quarter", "channels", "mql_target", "sql_target", "won_target"}
+
+// PatchBudgetPlan applies a budget-plan edit. PATCH used to accept only
+// name/quarter/owner, so a plan's channel amounts and targets were fixed at
+// create time. All the create fields are now patchable; channels merges per
+// key ({"channels":{"email":5000}} changes email and keeps the rest).
+//
+// Rule for published plans: once published (published_at set), changing what
+// finance received — quarter, channels or targets — is refused with
+// ErrConflict unless the body carries "reopen": true. Reopening clears
+// published_at/publish_ref so the plan reads as unpublished until it is
+// published again; finance keeps the figures it was sent until then. Name and
+// owner stay freely editable. Call inside a transaction (the handler does) so
+// the lock holds across the check and the update.
+func (r *Repository) PatchBudgetPlan(ctx context.Context, id string, patch map[string]any) (map[string]any, error) {
+	if raw, ok := patch["quarter"]; ok {
+		q, isStr := raw.(string)
+		if !isStr || !ValidQuarter(q) {
+			return nil, invalidField("quarter", "must look like 2027-Q1 or Q1 2027")
+		}
+	}
+	touchesFinance := false
+	for _, k := range budgetPlanFinanceKeys {
+		if _, ok := patch[k]; ok {
+			touchesFinance = true
+			break
+		}
+	}
+	if touchesFinance {
+		var publishedAt *time.Time
+		if err := r.db(ctx).QueryRow(ctx,
+			`SELECT published_at FROM crm_budget_plans WHERE id = $1 FOR UPDATE`, id,
+		).Scan(&publishedAt); err != nil {
+			return nil, err
+		}
+		if publishedAt != nil {
+			if reopen, _ := patch["reopen"].(bool); !reopen {
+				return nil, fmt.Errorf(`%w: plan was published to finance at %s; send "reopen": true to change its quarter, amounts or targets (it must then be published again)`,
+					ErrConflict, publishedAt.UTC().Format(time.RFC3339))
+			}
+			if _, err := r.db(ctx).Exec(ctx,
+				`UPDATE crm_budget_plans SET published_at = NULL, publish_ref = NULL WHERE id = $1`, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return r.PatchRow(ctx, "crm_budget_plans", id, patch, budgetPlanFields, BudgetPlanCols)
+}
+
+// MarkBudgetPlanPublished records a successful publish on the plan.
+func (r *Repository) MarkBudgetPlanPublished(ctx context.Context, id, ref string) error {
+	tag, err := r.db(ctx).Exec(ctx,
+		`UPDATE crm_budget_plans SET published_at = NOW(), publish_ref = $2, updated_at = NOW() WHERE id = $1`, id, ref)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }

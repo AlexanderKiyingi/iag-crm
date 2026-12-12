@@ -172,7 +172,7 @@ layout, RBAC pages/modals, and API prefix in one round-trip.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/auth/session` | Session + permissions only (lighter than bootstrap) |
-| GET | `/lookups/:kind` | Modal dropdown data |
+| GET | `/lookups/:kind?q=&limit=` | Modal dropdown data. `q` = case-insensitive contains on the label (plus code/email where the kind has them); `limit` defaults to the kind's page (200 for records) and is clamped to 200. Items carry `detail` (code/email) to tell same-named records apart. |
 | GET | `/search?q=` | Global search |
 | GET | `/notifications` | In-app notifications |
 | GET | `/platform/status` | Upstream health (staff) |
@@ -208,6 +208,13 @@ OAuth callbacks (browser redirect from Google/Microsoft):
 | GET | `/pipeline/board` | `deals.read` |
 | GET | `/deals/forecast` | `deals.read` |
 
+`/pipeline/board`: a `sales_rep` sees only their own deals and `?owner=` is
+ignored for them (managers keep `?owner=` as a filter); the `summary` is
+scoped the same way. Each column has `count`, `amount` and `weighted_sum` over
+**all** its deals, `shown` (deals in `deals`, at most `column_cap`, 100) and
+`truncated` (`count > shown`). `/overview`'s `pipeline` summary and
+`/deals/forecast` follow the same scope.
+
 ### 5.3 Sales CRM
 
 | Resource | List | Get | Create | Patch | Delete |
@@ -230,7 +237,15 @@ OAuth callbacks (browser redirect from Google/Microsoft):
 | POST | `/quotes/:id/sign` | `quotes.update` |
 
 **Sales rep scoping:** when role is `sales_rep`, list endpoints auto-filter
-by `claims.Email` as owner.
+by `claims.Email` as owner. So do `/search`, `/notifications` and
+`/ai/suggestions`.
+
+**Stage moves** (`PATCH /deals/:id` with `stage`, `/deals/:id/stage`,
+`/deals/:id/won` or `/deals/:id/lost`):
+won stamps `won_at` (kept on a repeated won), lost stamps `lost_at` with
+probability 0, an open stage clears both and takes the stage's default
+probability when the stage changes. Moving a won deal that has a
+`finance_ar_ref` out of won (including to lost) is **409**: reverse the receivable in finance first.
 
 ### 5.3.1 Commissions
 
@@ -397,6 +412,17 @@ whole set. Preferences are only stored: no delivery reads them yet.
 | Campaigns | CRUD `/campaigns` |
 
 Permissions follow `{module}.read|create|update|delete` per resource.
+
+Marketing writes answer **404** for an unknown or malformed id, **400** with a
+message for a wrong type, a missing required value or an invalid quarter, and
+**409** for a refused state change. PATCH accepts every field create accepts:
+personas `seniority`, `content_tags` (string or array of strings); events
+`budget_usd`, `mql_target`, `starts_on`, `ends_on`; budget plans `channels`
+(merged per key), `mql_target`, `sql_target`, `won_target`. Budget `quarter`
+must look like `2027-Q1` or `Q1 2027`. `POST /marketing/budget/:id/publish`
+sets `published_at`/`publish_ref`; after that, PATCHing `quarter`, `channels`
+or targets is 409 unless the body has `"reopen": true`, which clears the
+publish state (publish again so finance gets the new figures).
 
 ### 5.5 Engagement
 

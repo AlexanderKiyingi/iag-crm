@@ -265,25 +265,27 @@ func splitCSV(s string) []string {
 	return out
 }
 
-// GlobalSearch finds entities matching q across core CRM tables.
-func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int) ([]map[string]any, error) {
+// GlobalSearch finds entities matching q across core CRM tables. scope, when
+// set, confines every table to that owner's rows — the same boundary the list
+// endpoints enforce; search used to return every rep's records.
+func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int, scope string) ([]map[string]any, error) {
 	if limit <= 0 {
 		limit = 25
 	}
 	pattern := "%" + q + "%"
 	rows, err := r.db(ctx).Query(ctx, `
 		SELECT kind, id, label, extra FROM (
-			SELECT 'account' AS kind, id, name AS label, segment AS extra FROM crm_accounts WHERE name ILIKE $1 OR segment ILIKE $1
+			SELECT 'account' AS kind, id, name AS label, segment AS extra FROM crm_accounts WHERE (name ILIKE $1 OR segment ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'contact', id, name, email FROM crm_contacts WHERE name ILIKE $1 OR email ILIKE $1
+			SELECT 'contact', id, name, email FROM crm_contacts WHERE (name ILIKE $1 OR email ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'deal', id, name, account_name FROM crm_deals WHERE name ILIKE $1 OR account_name ILIKE $1
+			SELECT 'deal', id, name, account_name FROM crm_deals WHERE (name ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'lead', id, name, company FROM crm_leads WHERE name ILIKE $1 OR company ILIKE $1
+			SELECT 'lead', id, name, company FROM crm_leads WHERE (name ILIKE $1 OR company ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'quote', id, ref, account_name FROM crm_quotes WHERE ref ILIKE $1 OR account_name ILIKE $1
+			SELECT 'quote', id, ref, account_name FROM crm_quotes WHERE (ref ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
 		) hits ORDER BY label LIMIT $2
-	`, pattern, limit)
+	`, pattern, limit, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -342,14 +344,18 @@ func (r *Repository) GetSEOAuditJob(ctx context.Context, id string) (map[string]
 }
 
 // LiveNotifications builds notifications from recent CRM activity.
-func (r *Repository) LiveNotifications(ctx context.Context, limit int) ([]models.Notification, error) {
+// scope, when set, applies the activity boundary (own activities, or on an
+// account the caller owns) so a rep's bell does not show other reps' activity
+// subjects.
+func (r *Repository) LiveNotifications(ctx context.Context, limit int, scope string) ([]models.Notification, error) {
 	if limit <= 0 {
 		limit = 9
 	}
 	rows, err := r.db(ctx).Query(ctx, `
 		SELECT activity_type, subject, owner, occurred_at FROM crm_activities
+		WHERE $2 = '' OR owner = $2 OR account_id IN (SELECT id FROM crm_accounts WHERE owner = $2)
 		ORDER BY occurred_at DESC LIMIT $1
-	`, limit)
+	`, limit, scope)
 	if err != nil {
 		return nil, err
 	}
@@ -370,7 +376,7 @@ func (r *Repository) LiveNotifications(ctx context.Context, limit int) ([]models
 
 // ComputeOverviewMetrics derives dashboard metrics from live data.
 func (r *Repository) ComputeOverviewMetrics(ctx context.Context, rangeKey string) (models.RangeMetrics, error) {
-	summary, err := r.PipelineSummary(ctx)
+	summary, err := r.PipelineSummary(ctx, "")
 	if err != nil {
 		return models.RangeMetrics{}, err
 	}

@@ -35,6 +35,10 @@ func (h *API) MarkDealWon(c *gin.Context) {
 			notFound(c)
 			return
 		}
+		if errors.Is(err, store.ErrDealARBooked) {
+			apierr.JSONStatus(c, http.StatusConflict, err.Error())
+			return
+		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "mark won failed")
 		return
 	}

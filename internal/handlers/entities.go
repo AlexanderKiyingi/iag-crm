@@ -388,6 +388,10 @@ func (h *API) PatchDeal(c *gin.Context) {
 			notFound(c)
 			return
 		}
+		if errors.Is(err, store.ErrDealARBooked) {
+			apierr.JSONStatus(c, http.StatusConflict, err.Error())
+			return
+		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update deal failed")
 		return
 	}
@@ -425,6 +429,10 @@ func (h *API) SetDealStage(c *gin.Context) {
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
+			return
+		}
+		if errors.Is(err, store.ErrDealARBooked) {
+			apierr.JSONStatus(c, http.StatusConflict, err.Error())
 			return
 		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update stage failed")
