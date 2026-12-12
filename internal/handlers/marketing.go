@@ -336,7 +336,7 @@ func (h *API) CreateLoyaltyPromotion(c *gin.Context) {
 }
 
 func (h *API) InsightsSummary(c *gin.Context) {
-	s, err := h.Repo.InsightsSummary(c.Request.Context())
+	s, err := h.Repo.InsightsSummary(c.Request.Context(), viewerScope(c))
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "insights summary failed")
 		return

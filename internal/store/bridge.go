@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"math"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -213,27 +214,178 @@ func (r *Repository) CreateLoyaltyPromotion(ctx context.Context, in map[string]a
 	return map[string]any{"id": id}, nil
 }
 
-func (r *Repository) InsightsSummary(ctx context.Context) (map[string]any, error) {
+// RetentionCurrency is the currency net revenue retention is reported in.
+// Deals carry their own currency and the service holds no exchange rates, so
+// revenue in different currencies cannot be summed; the headline figure uses
+// USD (the deals' default currency and the unit of at_risk_exposure_usd) and
+// every currency present is broken out in net_revenue_retention_by_currency.
+const RetentionCurrency = "USD"
+
+// CurrencyRetention is net revenue retention for one deal currency.
+type CurrencyRetention struct {
+	Currency       string   `json:"currency"`
+	Accounts       int      `json:"accounts"`
+	PriorRevenue   float64  `json:"prior_revenue"`
+	CurrentRevenue float64  `json:"current_revenue"`
+	NRR            *float64 `json:"net_revenue_retention"`
+}
+
+// InsightsSummary is InsightsSummaryAt for now.
+func (r *Repository) InsightsSummary(ctx context.Context, scopeOwner string) (map[string]any, error) {
+	return r.InsightsSummaryAt(ctx, scopeOwner, time.Now())
+}
+
+// InsightsSummaryAt reports the insights headline figures as of `now`.
+//
+// Retention compares two trailing windows of won deals (stage 'won', dated by
+// won_at, with an account): current = (now-12 months, now] and
+// prior = (now-24 months, now-12 months].
+//
+// net_revenue_retention: for the accounts with won revenue in the prior
+// window, their won revenue in the current window divided by their won revenue
+// in the prior window, as a percentage (in RetentionCurrency; see
+// net_revenue_retention_by_currency for the others). Accounts new in the
+// current window do not count; expansion can take it above 100.
+//
+// cohort_retention (logo retention): the share of accounts with at least one
+// won deal in the prior window that have at least one in the current window,
+// as a percentage.
+//
+// win_rate: won / (won + lost) over all closed deals, as a percentage.
+//
+// Each is null when there is nothing to divide by, never 0. `nrr` mirrors
+// net_revenue_retention for clients written against the old key.
+//
+// scopeOwner, when set (a sales rep), limits the deals to those the rep owns
+// and the at-risk accounts to those the rep owns.
+func (r *Repository) InsightsSummaryAt(ctx context.Context, scopeOwner string, now time.Time) (map[string]any, error) {
+	db := r.db(ctx)
 	var atRisk int
 	var exposure float64
-	_ = r.db(ctx).QueryRow(ctx, `SELECT COUNT(*)::int FROM crm_accounts WHERE status IN ('risk','nurture')`).Scan(&atRisk)
-	_ = r.db(ctx).QueryRow(ctx, `
-		SELECT COALESCE(SUM(amount), 0) FROM crm_deals d
+	if err := db.QueryRow(ctx, `
+		SELECT COUNT(*)::int FROM crm_accounts
+		 WHERE status IN ('risk','nurture') AND ($1::text = '' OR owner = $1)
+	`, scopeOwner).Scan(&atRisk); err != nil {
+		return nil, err
+	}
+	if err := db.QueryRow(ctx, `
+		SELECT COALESCE(SUM(d.amount), 0)::float8 FROM crm_deals d
 		JOIN crm_accounts a ON a.id = d.account_id
 		WHERE a.status IN ('risk','nurture') AND d.stage NOT IN ('won','lost')
-	`).Scan(&exposure)
-	var won, total int
-	_ = r.db(ctx).QueryRow(ctx, `SELECT COUNT(*) FILTER (WHERE stage='won'), COUNT(*) FROM crm_deals WHERE stage IN ('won','lost')`).Scan(&won, &total)
-	retention := 0
-	if total > 0 {
-		retention = won * 100 / total
+		  AND ($1::text = '' OR d.owner = $1)
+	`, scopeOwner).Scan(&exposure); err != nil {
+		return nil, err
 	}
+
+	var won, closed int
+	if err := db.QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE stage = 'won')::int, COUNT(*)::int
+		  FROM crm_deals WHERE stage IN ('won','lost') AND ($1::text = '' OR owner = $1)
+	`, scopeOwner).Scan(&won, &closed); err != nil {
+		return nil, err
+	}
+
+	now = now.UTC()
+	split := now.AddDate(-1, 0, 0)
+	from := now.AddDate(-2, 0, 0)
+
+	// One row per (account, currency) with won revenue in either window.
+	const perAccount = `
+		SELECT account_id, currency,
+		       COALESCE(SUM(amount) FILTER (WHERE won_at <= $3), 0) AS prior_rev,
+		       COALESCE(SUM(amount) FILTER (WHERE won_at >  $3), 0) AS cur_rev,
+		       bool_or(won_at <= $3) AS in_prior,
+		       bool_or(won_at >  $3) AS in_cur
+		  FROM crm_deals
+		 WHERE stage = 'won' AND won_at IS NOT NULL AND account_id IS NOT NULL
+		   AND won_at > $2 AND won_at <= $4
+		   AND ($1::text = '' OR owner = $1)
+		 GROUP BY account_id, currency`
+
+	byCurrency := []CurrencyRetention{}
+	rows, err := db.Query(ctx, `
+		SELECT currency, COUNT(*)::int, SUM(prior_rev)::float8, SUM(cur_rev)::float8
+		  FROM (`+perAccount+`) a
+		 WHERE prior_rev > 0
+		 GROUP BY currency ORDER BY currency
+	`, scopeOwner, from, split, now)
+	if err != nil {
+		return nil, err
+	}
+	for rows.Next() {
+		var x CurrencyRetention
+		if err := rows.Scan(&x.Currency, &x.Accounts, &x.PriorRevenue, &x.CurrentRevenue); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		x.NRR = percent(x.CurrentRevenue, x.PriorRevenue)
+		byCurrency = append(byCurrency, x)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	head := CurrencyRetention{Currency: RetentionCurrency}
+	for _, x := range byCurrency {
+		if x.Currency == RetentionCurrency {
+			head = x
+		}
+	}
+
+	// Logo retention counts accounts, so currency does not matter.
+	var priorAccounts, retained, newAccounts int
+	if err := db.QueryRow(ctx, `
+		SELECT COUNT(*) FILTER (WHERE in_prior)::int,
+		       COUNT(*) FILTER (WHERE in_prior AND in_cur)::int,
+		       COUNT(*) FILTER (WHERE in_cur AND NOT in_prior)::int
+		  FROM (SELECT account_id, bool_or(in_prior) AS in_prior, bool_or(in_cur) AS in_cur
+		          FROM (`+perAccount+`) a GROUP BY account_id) acct
+	`, scopeOwner, from, split, now).Scan(&priorAccounts, &retained, &newAccounts); err != nil {
+		return nil, err
+	}
+
+	logo := percent(float64(retained), float64(priorAccounts))
 	return map[string]any{
 		"churn_risk_accounts":  atRisk,
-		"nrr":                  retention,
-		"cohort_retention":     retention,
 		"at_risk_exposure_usd": exposure,
+
+		"win_rate":     percent(float64(won), float64(closed)),
+		"won_deals":    won,
+		"closed_deals": closed,
+
+		"net_revenue_retention":             head.NRR,
+		"net_revenue_retention_currency":    RetentionCurrency,
+		"net_revenue_retention_by_currency": byCurrency,
+		"nrr_accounts":                      head.Accounts,
+		"nrr_prior_revenue":                 head.PriorRevenue,
+		"nrr_current_revenue":               head.CurrentRevenue,
+
+		"cohort_retention":      logo,
+		"prior_window_accounts": priorAccounts,
+		"retained_accounts":     retained,
+		"new_accounts":          newAccounts,
+
+		"retention_window": map[string]any{
+			"prior_from":   from,
+			"prior_to":     split,
+			"current_from": split,
+			"current_to":   now,
+		},
+
+		// Deprecated alias kept for existing clients; same value as
+		// net_revenue_retention (it used to be the win rate).
+		"nrr": head.NRR,
 	}, nil
+}
+
+// percent is num/den as a percentage rounded to one decimal, or nil when den
+// is zero (no basis for the figure, which is not the same as 0%).
+func percent(num, den float64) *float64 {
+	if den == 0 {
+		return nil
+	}
+	v := math.Round(num/den*1000) / 10
+	return &v
 }
 
 func (r *Repository) AISuggestions(ctx context.Context) ([]map[string]any, error) {
