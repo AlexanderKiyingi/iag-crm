@@ -23,6 +23,7 @@ Use this before enabling CRM in staging/production.
 | `PUBLIC_API_URL` | Gateway origin for upstream resolution |
 | `USERS_API_URL` | Billing identity resolution for AR |
 | `CONTRACTS_API_URL` | Signed quote → contract creation |
+| `AI_API_URL` | Copilot upstream: `http://iag-ai-platform.railway.internal:3007` (not derived from `PUBLIC_API_URL`; unset = copilot unavailable) |
 | `ALLOWED_ORIGINS` | Explicit CORS list (not `*`) |
 
 ## Kubernetes

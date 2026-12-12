@@ -284,8 +284,9 @@ Permissions follow `{module}.read|create|update|delete` per resource.
 |---|---|---|
 | GET/POST/PATCH/DELETE | `/activities` | `activities.*` |
 | GET | `/activities/stream` | `activities.read` (SSE) |
-| GET | `/exports/views/:page` | per page module |
-| GET | `/exports/jobs/:id` | per page module |
+| POST | `/exports/views/:page` | `exports.create` |
+| GET | `/exports/jobs/:id` | `exports.read` (requester only) |
+| GET | `/exports/jobs/:id/download` | `exports.read` (requester only) |
 | CRUD | `/tickets` | `tickets.*` |
 | CRUD | `/loyalty/*` | `loyalty.*` |
 
@@ -307,8 +308,8 @@ Permissions follow `{module}.read|create|update|delete` per resource.
 |---|---|---|
 | GET | `/insights/summary` | `insights.read` |
 | GET | `/insights/signals` | `insights.read` |
-| GET | `/ai/suggestions` | `ai.read` |
-| POST | `/ai/copilot/chat` | `ai.update` |
+| GET | `/ai/suggestions[?deal_id=]` | `ai.read` |
+| POST | `/ai/copilot/chat` | `ai.create` |
 
 ### 5.8 Audit
 
@@ -359,6 +360,80 @@ Response:
   "meta": { "total": 120, "limit": 50, "offset": 0 }
 }
 ```
+
+---
+
+## 6b. Exports, deal diagnostics, signals and copilot
+
+All four are confined to what the caller can see on the list endpoints: a
+`crm-sales-rep` sees only records they own (activities: theirs or on an
+account they own). A rep whose token has no email gets nothing.
+
+**Exports.** `POST /exports/views/:page {range, format}` builds the file in
+the request and answers `202` with the finished job. Pages: `dashboard` /
+`overview` (deals, accounts, leads, activities — a zip of CSVs), `forecasts`
+(open deals whose close date falls in the range), and one CSV each for
+`deals`, `accounts`, `contacts`, `leads`, `activities`, `quotes`, `tickets`.
+Ranges: `week`, `month`, `quarter`, `year` (calendar period to date, UTC;
+rows updated in it — activities by `occurred_at`) or `all`. Unknown page or
+range is `400`. Only CSV is produced; `format` is echoed as
+`requested_formats`.
+
+```json
+{"job_id":"<uuid>","id":"<uuid>","page":"deals","range":"all","formats":"csv","requested_formats":"xlsx",
+ "status":"completed","result_url":"/v1/exports/jobs/<uuid>/download","filename":"crm-deals-all-20261212.csv",
+ "size_bytes":1234,"row_counts":{"deals":12},"created_at":"…","completed_at":"…","eta_sec":0}
+```
+
+A failed job has `"status":"failed"`, `"error":"…"` and `"result_url":""`.
+`GET /exports/jobs/:id` returns the same fields (no `job_id`); download is
+`GET /exports/jobs/:id/download` (`Content-Disposition: attachment`). Both are
+`404` to anyone but the requester. Files are kept 7 days, then the download is
+`410` and the job shows `"expired":true`. The cap is 20 MiB.
+
+**Deal diagnostics.** `GET /ai/suggestions[?deal_id=][&limit=20]` — rules over
+deal data, no model. `deal_id` the caller cannot see is `404`.
+
+```json
+{"suggestions":[{"type":"close_date_passed","rule":"close_date_passed","severity":"high","priority":"high",
+  "title":"Close date passed: Big deal","reason":"The expected close date 2026-12-01 passed 11 days ago and the deal is still in proposal.",
+  "action":"Agree a new close date with the buyer, or mark the deal lost.",
+  "deal_id":"…","deal_name":"Big deal","account":"Acme","account_id":"…","stage":"proposal","owner":"rep@…",
+  "amount":5000,"currency":"USD","probability":58,"close_date":"2026-12-01"}],
+ "deals_checked":14,"rules":["close_date_passed","…"],"source":"rules","generated_at":"…","deal_id":"(when asked)"}
+```
+
+Rules: `close_date_passed` (high), `close_soon_early_stage` (lead/qualified
+closing within 14 days; high within 7), `no_close_date` (low),
+`no_recent_activity` (14 days medium, 30 high), `no_next_step` (nothing
+planned; medium in proposal/negotiation), `overdue_follow_up` (medium),
+`probability_stage_mismatch` (30+ points off the stage default; low),
+`missing_primary_contact` (low; medium when a late-stage deal's account has
+no contacts). Closed deals have none.
+
+**Signals.** `GET /insights/signals[?limit=20]`, computed on read:
+
+```json
+{"data":[{"id":"close_date_passed:<deal>","type":"close_date_passed","kind":"risk","strength":"high",
+  "signal":"Close date slipped: Big deal","reason":"…","action":"…","observed_at":"…",
+  "account_id":"…","account":"Acme","deal_id":"…","deal_name":"Big deal"}],"generated_at":"…"}
+```
+
+Types: `close_date_passed`, `deal_stalled` (no update or activity 30 days;
+high at 60), `account_gone_quiet` (open deals, no activity 30 days; high at
+60), `critical_ticket_open` (P1 or SLA breached), `quote_expired_unsigned`
+(risk); `engagement_up` (3+ activities in 7 days), `quote_awaiting_signature`
+(buying).
+
+**Copilot.** `POST /ai/copilot/chat {message}`:
+
+```json
+{"reply":"…model text…","source":"ai","actions":[{"label":"…","page":"deals","id":"<deal>","reason":"…","severity":"high"}]}
+{"reply":"","source":"unavailable","unavailable_reason":"not_configured|upstream_error|empty_reply",
+ "message":"The AI assistant is not available right now, …","actions":[…]}
+```
+
+`actions` come from the diagnostics above, never from the model.
 
 ---
 
