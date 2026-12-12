@@ -232,6 +232,32 @@ OAuth callbacks (browser redirect from Google/Microsoft):
 **Sales rep scoping:** when role is `sales_rep`, list endpoints auto-filter
 by `claims.Email` as owner.
 
+### 5.3.1 Commissions
+
+| Method | Path | Permission |
+|---|---|---|
+| GET | `/commission-plans` | `commissions.read` |
+| POST / PATCH / DELETE | `/commission-plans[/:id]` | `commissions.manage` |
+| GET | `/commissions?period=YYYY-MM&owner_id=&status=` | `commissions.read` |
+| GET | `/commissions/summary?period=YYYY-MM` | `commissions.read` |
+| POST | `/commissions/:id/approve` | `commissions.manage` |
+| POST | `/commissions/pay` `{"ids":[…],"payout_ref":"…"}` | `commissions.manage` |
+| POST | `/commissions/sync` | `commissions.manage` |
+
+- Lists and the summary use the `{data, meta}` envelope; approve returns the
+  accrual, pay returns `{data: [accruals]}`, sync returns
+  `{scanned, created, no_plan}`.
+- Money is a JSON number in the deal's currency (`currency` on every row).
+  The summary is one row per owner per currency; never add across currencies.
+- `owner_id` is the deal owner's email (the CRM stores no other owner id);
+  `owner_name` currently echoes it.
+- An accrual is written when a deal becomes won (any path: PATCH, `/stage`,
+  `/won`, create-as-won, `/sync`). Reopen/lost/delete reverses accrued and
+  approved rows; paid rows are never reversed by the system.
+- Without `commissions.manage`, a `sales_rep` sees only their own accruals.
+- 409: pay with any id not `approved`; approve a non-`accrued` row; delete a
+  plan an accrual references (deactivate with `PATCH {"active": false}`).
+
 ### 5.4 Marketing
 
 | Area | Key routes |

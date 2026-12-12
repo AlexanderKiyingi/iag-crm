@@ -163,7 +163,7 @@ func (r *Repository) CreateDeal(ctx context.Context, in DealInput) (models.Deal,
 	if err != nil {
 		return models.Deal{}, err
 	}
-	return r.GetDeal(ctx, id)
+	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
 func stageDefaultProbability(stage string) int {
@@ -270,7 +270,7 @@ func (r *Repository) PatchDeal(ctx context.Context, id string, patch map[string]
 	if err != nil {
 		return models.Deal{}, err
 	}
-	return r.GetDeal(ctx, id)
+	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
 func (r *Repository) SetDealStage(ctx context.Context, id, stage string) (models.Deal, error) {
@@ -288,7 +288,7 @@ func (r *Repository) SetDealStage(ctx context.Context, id, stage string) (models
 	if err != nil {
 		return models.Deal{}, err
 	}
-	return r.GetDeal(ctx, id)
+	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
 func (r *Repository) PipelineBoard(ctx context.Context, owner string) ([]models.PipelineColumn, error) {

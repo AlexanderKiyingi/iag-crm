@@ -55,6 +55,7 @@ func New(opts Options) *gin.Engine {
 	registerModuleRecordRoutes(v1, api)
 	registerExternalRoutes(v1, api)
 	registerSalesRoutes(v1, api)
+	registerCommissionRoutes(v1, api)
 	registerMarketingRoutes(v1, api)
 	registerEngagementRoutes(v1, api)
 	registerBridgeRoutes(v1, api)
@@ -88,6 +89,24 @@ func registerDashboardRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.POST("/sales-targets", auth.RequirePerm("deals.update"), api.CreateSalesTarget)
 	v1.PATCH("/sales-targets/:id", auth.RequirePerm("deals.update"), api.PatchSalesTarget)
 	v1.DELETE("/sales-targets/:id", auth.RequirePerm("deals.update"), api.DeleteSalesTarget)
+}
+
+// registerCommissionRoutes: plans, accruals on won deals, approval and payout.
+// Reads need commissions.read (reps see only their own accruals; see
+// handlers.commissionScope); every write needs commissions.manage.
+func registerCommissionRoutes(v1 *gin.RouterGroup, api *handlers.API) {
+	read := auth.RequirePerm(handlers.PermCommissionsRead)
+	manage := auth.RequirePerm(handlers.PermCommissionsManage)
+	v1.GET("/commission-plans", read, api.ListCommissionPlans)
+	v1.POST("/commission-plans", manage, api.CreateCommissionPlan)
+	v1.PATCH("/commission-plans/:id", manage, api.PatchCommissionPlan)
+	v1.DELETE("/commission-plans/:id", manage, api.DeleteCommissionPlan)
+
+	v1.GET("/commissions", read, api.ListCommissions)
+	v1.GET("/commissions/summary", read, api.CommissionSummary)
+	v1.POST("/commissions/pay", manage, api.PayCommissions)
+	v1.POST("/commissions/sync", manage, api.SyncCommissions)
+	v1.POST("/commissions/:id/approve", manage, api.ApproveCommission)
 }
 
 // registerExternalRoutes surfaces read-only data owned by other services:

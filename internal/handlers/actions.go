@@ -23,7 +23,14 @@ import (
 )
 
 func (h *API) MarkDealWon(c *gin.Context) {
-	item, err := h.Repo.SetDealStage(c.Request.Context(), c.Param("id"), models.DealStageWon)
+	// In a transaction so the stage change and the commission accrual written
+	// by store.afterDealWrite commit together.
+	var item models.Deal
+	err := h.Repo.WithinTx(c.Request.Context(), func(ctx context.Context) error {
+		var e error
+		item, e = h.Repo.SetDealStage(ctx, c.Param("id"), models.DealStageWon)
+		return e
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)

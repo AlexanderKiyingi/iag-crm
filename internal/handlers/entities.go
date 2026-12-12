@@ -338,7 +338,14 @@ func (h *API) CreateDeal(c *gin.Context) {
 		!requireCurrency(c, &in.Currency) {
 		return
 	}
-	item, err := h.Repo.CreateDeal(c.Request.Context(), in)
+	// In a transaction so a deal created already won and its commission
+	// accrual commit together (store.afterDealWrite).
+	var item models.Deal
+	err := h.Repo.WithinTx(c.Request.Context(), func(ctx context.Context) error {
+		var e error
+		item, e = h.Repo.CreateDeal(ctx, in)
+		return e
+	})
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create deal failed")
 		return
