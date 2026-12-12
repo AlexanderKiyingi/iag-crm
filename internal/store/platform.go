@@ -325,46 +325,99 @@ func (r *Repository) GetExportJob(ctx context.Context, id string) (map[string]an
 	}, nil
 }
 
-func (r *Repository) CreateSEOAuditJob(ctx context.Context, id, url string) error {
+// SEOAuditStaleAfter is how long a job may stay `running` before it is
+// reported as failed. An audit is bounded well below this (page fetch 10 s,
+// robots/sitemap 5 s each), so a job still running past it was orphaned —
+// the process restarted mid-audit — and will never finish.
+const SEOAuditStaleAfter = 2 * time.Minute
+
+func (r *Repository) CreateSEOAuditJob(ctx context.Context, id, url, keyword string) error {
 	_, err := r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_seo_audit_jobs (id, url, status, created_at) VALUES ($1,$2,'running',NOW())
-	`, id, url)
+		INSERT INTO crm_seo_audit_jobs (id, url, keyword, status, created_at) VALUES ($1,$2,$3,'running',NOW())
+	`, id, url, keyword)
 	return err
 }
 
-func (r *Repository) CompleteSEOAuditJob(ctx context.Context, id string, score int, findings any) error {
-	raw, _ := json.Marshal(findings)
+// CompleteSEOAuditJob stores a finished audit: its score, the findings list
+// (kept as its own column for existing readers) and the full report.
+func (r *Repository) CompleteSEOAuditJob(ctx context.Context, id string, score int, findings, report any) error {
+	rawFindings, err := json.Marshal(findings)
+	if err != nil {
+		return err
+	}
+	rawReport, err := json.Marshal(report)
+	if err != nil {
+		return err
+	}
+	_, err = r.db(ctx).Exec(ctx, `
+		UPDATE crm_seo_audit_jobs
+		   SET status = 'completed', score = $2, findings = $3::jsonb, report = $4::jsonb, error = NULL, completed_at = NOW()
+		 WHERE id = $1
+	`, id, score, rawFindings, rawReport)
+	return err
+}
+
+// FailSEOAuditJob ends a job that could not audit the page. message is shown
+// to the user; there is deliberately no score.
+func (r *Repository) FailSEOAuditJob(ctx context.Context, id, message string) error {
 	_, err := r.db(ctx).Exec(ctx, `
-		UPDATE crm_seo_audit_jobs SET status = 'completed', score = $2, findings = $3::jsonb, completed_at = NOW()
-		WHERE id = $1
-	`, id, score, raw)
+		UPDATE crm_seo_audit_jobs SET status = 'failed', error = $2, score = NULL, completed_at = NOW()
+		 WHERE id = $1
+	`, id, message)
 	return err
 }
 
 func (r *Repository) GetSEOAuditJob(ctx context.Context, id string) (map[string]any, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, url, status, score, findings, created_at, completed_at FROM crm_seo_audit_jobs WHERE id = $1
-	`, id)
-	var jobID, url, status string
+		SELECT id::text, url, keyword, status, score, findings, report, error, created_at, completed_at,
+		       (status = 'running' AND created_at < NOW() - make_interval(secs => $2))
+		  FROM crm_seo_audit_jobs WHERE id::text = $1
+	`, id, SEOAuditStaleAfter.Seconds())
+	var jobID, url, keyword, status string
 	var score *int
-	var findings []byte
+	var findings, report []byte
+	var errMsg *string
 	var created time.Time
 	var completed *time.Time
-	if err := row.Scan(&jobID, &url, &status, &score, &findings, &created, &completed); err != nil {
+	var stale bool
+	if err := row.Scan(&jobID, &url, &keyword, &status, &score, &findings, &report, &errMsg, &created, &completed, &stale); err != nil {
 		return nil, err
 	}
-	var parsed any
-	_ = json.Unmarshal(findings, &parsed)
 	out := map[string]any{
 		"id": jobID, "url": url, "status": status, "created_at": created, "completed_at": completed,
+	}
+	if keyword != "" {
+		out["keyword"] = keyword
+	}
+	if stale {
+		out["status"] = "failed"
+		msg := "the audit did not finish (the service restarted while it ran); run it again"
+		errMsg = &msg
+	}
+	if errMsg != nil {
+		out["error"] = *errMsg
 	}
 	if score != nil {
 		out["score"] = *score
 	}
-	if parsed != nil {
+	var parsed any
+	if json.Unmarshal(findings, &parsed) == nil && parsed != nil {
 		out["findings"] = parsed
 	}
+	var rep any
+	if json.Unmarshal(report, &rep) == nil && rep != nil {
+		out["report"] = rep
+	}
 	return out, nil
+}
+
+// SEOKeywordTarget returns a keyword row's term and landing page, so an audit
+// can be run for a keyword without the caller repeating them.
+func (r *Repository) SEOKeywordTarget(ctx context.Context, id string) (term, landingPage string, err error) {
+	err = r.db(ctx).QueryRow(ctx, `
+		SELECT term, landing_page FROM crm_seo_keywords WHERE id::text = $1
+	`, id).Scan(&term, &landingPage)
+	return term, landingPage, err
 }
 
 // LiveNotifications builds notifications from recent CRM activity.
