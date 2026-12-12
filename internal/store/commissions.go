@@ -37,41 +37,49 @@ var ErrNotApproved = fmt.Errorf("%w: commission not approved", ErrConflict)
 // OwnerID nil = applies to every owner; Currency nil = any currency.
 // EffectiveFrom / EffectiveTo are calendar dates (YYYY-MM-DD), inclusive.
 type CommissionPlan struct {
-	ID            string    `json:"id"`
-	Name          string    `json:"name"`
-	RatePct       float64   `json:"rate_pct"`
-	OwnerID       *string   `json:"owner_id"`
-	Currency      *string   `json:"currency"`
-	EffectiveFrom string    `json:"effective_from"`
-	EffectiveTo   *string   `json:"effective_to"`
-	Active        bool      `json:"active"`
-	CreatedAt     time.Time `json:"created_at"`
-	UpdatedAt     time.Time `json:"updated_at"`
+	ID            string  `json:"id"`
+	Name          string  `json:"name"`
+	RatePct       float64 `json:"rate_pct"`
+	OwnerID       *string `json:"owner_id"`
+	Currency      *string `json:"currency"`
+	EffectiveFrom string  `json:"effective_from"`
+	EffectiveTo   *string `json:"effective_to"`
+	Active        bool    `json:"active"`
+	// Tiers, ascending by threshold; empty = flat RatePct. See
+	// commission_tiers.go.
+	Tiers     []CommissionTier `json:"tiers"`
+	CreatedAt time.Time        `json:"created_at"`
+	UpdatedAt time.Time        `json:"updated_at"`
 }
 
 // Commission is one accrual against a won deal. Money is in Currency (the
 // deal's) and is never converted.
 type Commission struct {
-	ID          string     `json:"id"`
-	DealID      *string    `json:"deal_id"`
-	DealName    string     `json:"deal_name"`
-	AccountName string     `json:"account_name"`
-	OwnerID     string     `json:"owner_id"`
-	OwnerName   string     `json:"owner_name"`
-	PlanID      *string    `json:"plan_id"`
-	PlanName    string     `json:"plan_name"`
-	DealAmount  float64    `json:"deal_amount"`
-	Currency    string     `json:"currency"`
-	RatePct     float64    `json:"rate_pct"`
-	Amount      float64    `json:"amount"`
-	Status      string     `json:"status"`
-	WonAt       time.Time  `json:"won_at"`
-	ApprovedAt  *time.Time `json:"approved_at"`
-	ApprovedBy  *string    `json:"approved_by"`
-	PaidAt      *time.Time `json:"paid_at"`
-	PayoutRef   *string    `json:"payout_ref"`
-	ReversedAt  *time.Time `json:"reversed_at"`
-	Reason      *string    `json:"reason"`
+	ID          string  `json:"id"`
+	DealID      *string `json:"deal_id"`
+	DealName    string  `json:"deal_name"`
+	AccountName string  `json:"account_name"`
+	OwnerID     string  `json:"owner_id"`
+	OwnerName   string  `json:"owner_name"`
+	PlanID      *string `json:"plan_id"`
+	PlanName    string  `json:"plan_name"`
+	DealAmount  float64 `json:"deal_amount"`
+	Currency    string  `json:"currency"`
+	RatePct     float64 `json:"rate_pct"`
+	Amount      float64 `json:"amount"`
+	// TierThresholdPct is the tier whose rate applied (nil = the plan's flat
+	// rate); AttainmentPct is the owner's quarter attainment it was chosen by
+	// (nil = not computed: no tiers, or no comparable sales target).
+	TierThresholdPct *float64   `json:"tier_threshold_pct"`
+	AttainmentPct    *float64   `json:"attainment_pct"`
+	Status           string     `json:"status"`
+	WonAt            time.Time  `json:"won_at"`
+	ApprovedAt       *time.Time `json:"approved_at"`
+	ApprovedBy       *string    `json:"approved_by"`
+	PaidAt           *time.Time `json:"paid_at"`
+	PayoutRef        *string    `json:"payout_ref"`
+	ReversedAt       *time.Time `json:"reversed_at"`
+	Reason           *string    `json:"reason"`
 }
 
 // CommissionSummaryRow is one owner in one currency for a period. Amounts are
@@ -126,12 +134,14 @@ func ParseCommissionPeriod(period string) (time.Time, time.Time, error) {
 // ---------------------------------------------------------------------------
 
 const planCols = `id::text, name, rate_pct::float8, owner_id, currency, effective_from::text,
-	effective_to::text, active, created_at, updated_at`
+	effective_to::text, active, created_at, updated_at, tiers`
 
 func scanPlan(row pgx.Row) (CommissionPlan, error) {
 	var p CommissionPlan
+	var tiers []byte
 	err := row.Scan(&p.ID, &p.Name, &p.RatePct, &p.OwnerID, &p.Currency, &p.EffectiveFrom,
-		&p.EffectiveTo, &p.Active, &p.CreatedAt, &p.UpdatedAt)
+		&p.EffectiveTo, &p.Active, &p.CreatedAt, &p.UpdatedAt, &tiers)
+	p.Tiers = decodeTiers(tiers)
 	return p, err
 }
 
@@ -227,6 +237,14 @@ func planFields(p *CommissionPlan, body map[string]any, create bool) error {
 		return bad("effective_to must not be before effective_from")
 	}
 
+	if v, ok := body["tiers"]; ok {
+		tiers, err := parseTiers(v)
+		if err != nil {
+			return err
+		}
+		p.Tiers = tiers
+	}
+
 	if v, ok := body["active"]; ok {
 		b, isBool := v.(bool)
 		if !isBool {
@@ -247,9 +265,9 @@ func (r *Repository) CreateCommissionPlan(ctx context.Context, body map[string]a
 	id := r.NewID()
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_commission_plans
-			(id, name, rate_pct, owner_id, currency, effective_from, effective_to, active)
-		VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8)`,
-		id, p.Name, p.RatePct, p.OwnerID, p.Currency, p.EffectiveFrom, p.EffectiveTo, p.Active)
+			(id, name, rate_pct, owner_id, currency, effective_from, effective_to, active, tiers)
+		VALUES ($1, $2, $3, $4, $5, $6::date, $7::date, $8, $9)`,
+		id, p.Name, p.RatePct, p.OwnerID, p.Currency, p.EffectiveFrom, p.EffectiveTo, p.Active, encodeTiers(p.Tiers))
 	if err != nil {
 		return p, err
 	}
@@ -267,9 +285,10 @@ func (r *Repository) PatchCommissionPlan(ctx context.Context, id string, body ma
 	_, err = r.db(ctx).Exec(ctx, `
 		UPDATE crm_commission_plans
 		SET name = $2, rate_pct = $3, owner_id = $4, currency = $5,
-		    effective_from = $6::date, effective_to = $7::date, active = $8, updated_at = NOW()
+		    effective_from = $6::date, effective_to = $7::date, active = $8, tiers = $9, updated_at = NOW()
 		WHERE id = $1`,
-		id, cur.Name, cur.RatePct, cur.OwnerID, cur.Currency, cur.EffectiveFrom, cur.EffectiveTo, cur.Active)
+		id, cur.Name, cur.RatePct, cur.OwnerID, cur.Currency, cur.EffectiveFrom, cur.EffectiveTo, cur.Active,
+		encodeTiers(cur.Tiers))
 	if err != nil {
 		return cur, err
 	}
@@ -405,15 +424,20 @@ func (r *Repository) SyncDealCommission(ctx context.Context, dealID string) (cre
 		if err != nil || !ok {
 			return false, err
 		}
+		rate, err := r.planRate(ctx, plan, d.owner, d.currency, d.wonAt)
+		if err != nil {
+			return false, err
+		}
 		tag, err := r.db(ctx).Exec(ctx, `
 			INSERT INTO crm_commissions
 				(id, deal_id, deal_name, account_name, owner_id, plan_id, plan_name,
-				 deal_amount, currency, rate_pct, amount, status, won_at)
+				 deal_amount, currency, rate_pct, amount, status, won_at,
+				 tier_threshold_pct, attainment_pct)
 			VALUES ($1, $2, $3, $4, $5, $6, $7, $8::numeric, $9, $10::numeric,
-			        ROUND($8::numeric * $10::numeric / 100, 2), 'accrued', $11)
+			        ROUND($8::numeric * $10::numeric / 100, 2), 'accrued', $11, $12, $13)
 			ON CONFLICT (deal_id) WHERE status <> 'reversed' DO NOTHING`,
 			r.NewID(), dealID, d.name, d.account, d.owner, plan.ID, plan.Name,
-			d.amount, d.currency, plan.RatePct, d.wonAt)
+			d.amount, d.currency, rate.RatePct, d.wonAt, rate.TierThresholdPct, rate.AttainmentPct)
 		if err != nil {
 			return false, err
 		}
@@ -437,15 +461,23 @@ func (r *Repository) SyncDealCommission(ctx context.Context, dealID string) (cre
 			WHERE id = $1`, liveID)
 		return false, err
 	}
+	rate, err := r.planRate(ctx, plan, d.owner, d.currency, liveWonAt)
+	if err != nil {
+		return false, err
+	}
 	_, err = r.db(ctx).Exec(ctx, `
 		UPDATE crm_commissions
 		SET deal_name = $2, account_name = $3, owner_id = $4, plan_id = $5, plan_name = $6,
 		    deal_amount = $7::numeric, currency = $8, rate_pct = $9::numeric,
-		    amount = ROUND($7::numeric * $9::numeric / 100, 2), updated_at = NOW()
+		    amount = ROUND($7::numeric * $9::numeric / 100, 2),
+		    tier_threshold_pct = $10::numeric, attainment_pct = $11::numeric, updated_at = NOW()
 		WHERE id = $1
-		  AND (deal_name, account_name, owner_id, plan_id, plan_name, deal_amount, currency, rate_pct)
-		      IS DISTINCT FROM ($2, $3, $4, $5::uuid, $6, $7::numeric, $8, $9::numeric)`,
-		liveID, d.name, d.account, d.owner, plan.ID, plan.Name, d.amount, d.currency, plan.RatePct)
+		  AND (deal_name, account_name, owner_id, plan_id, plan_name, deal_amount, currency, rate_pct,
+		       tier_threshold_pct, attainment_pct)
+		      IS DISTINCT FROM ($2, $3, $4, $5::uuid, $6, $7::numeric, $8, $9::numeric,
+		       $10::numeric, $11::numeric)`,
+		liveID, d.name, d.account, d.owner, plan.ID, plan.Name, d.amount, d.currency, rate.RatePct,
+		rate.TierThresholdPct, rate.AttainmentPct)
 	return false, err
 }
 
@@ -524,13 +556,15 @@ func (r *Repository) SyncCommissions(ctx context.Context) (CommissionSyncResult,
 
 const commissionCols = `id::text, deal_id::text, deal_name, account_name, owner_id, plan_id::text,
 	plan_name, deal_amount::float8, currency, rate_pct::float8, amount::float8, status, won_at,
-	approved_at, approved_by, paid_at, payout_ref, reversed_at, reason`
+	approved_at, approved_by, paid_at, payout_ref, reversed_at, reason,
+	tier_threshold_pct::float8, attainment_pct::float8`
 
 func scanCommission(row pgx.Row) (Commission, error) {
 	var c Commission
 	err := row.Scan(&c.ID, &c.DealID, &c.DealName, &c.AccountName, &c.OwnerID, &c.PlanID,
 		&c.PlanName, &c.DealAmount, &c.Currency, &c.RatePct, &c.Amount, &c.Status, &c.WonAt,
-		&c.ApprovedAt, &c.ApprovedBy, &c.PaidAt, &c.PayoutRef, &c.ReversedAt, &c.Reason)
+		&c.ApprovedAt, &c.ApprovedBy, &c.PaidAt, &c.PayoutRef, &c.ReversedAt, &c.Reason,
+		&c.TierThresholdPct, &c.AttainmentPct)
 	// The CRM keeps no user directory: the owner is identified by the email on
 	// the deal, so that is also the display name.
 	c.OwnerName = c.OwnerID

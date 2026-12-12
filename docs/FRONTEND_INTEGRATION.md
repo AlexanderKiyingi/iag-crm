@@ -244,6 +244,36 @@ by `claims.Email` as owner.
 | POST | `/commissions/pay` `{"ids":[…],"payout_ref":"…"}` | `commissions.manage` |
 | POST | `/commissions/sync` | `commissions.manage` |
 
+**Tiers (0024).** A plan may carry `tiers`: `[{threshold_pct, rate_pct}]`.
+The response always includes `tiers` (`[]` when the plan is flat), sorted
+ascending by threshold. On POST/PATCH, thresholds must be unique and in
+0–1000, and rates in 0–100; anything else is a 400. `null` or `[]` clears the
+tiers. When a deal is won:
+
+- `attainment_pct` = the owner's won amount in the calendar quarter of
+  `won_at`, counting deals up to and including this one, divided by the
+  owner's sales target for that quarter, × 100.
+  - "Won" and the quarter window follow `/sales-targets/progress`.
+  - The target is the owner's `active` `crm_sales_targets` rows for
+    `YYYY-Qn` with `target_usd > 0`, summed.
+- Targets exist in USD only. A deal in another currency therefore has no
+  comparable target and gets the flat rate; amounts are never converted.
+- The rate is the `rate_pct` of the highest tier whose
+  `threshold_pct ≤ attainment_pct`.
+- The plan's flat `rate_pct` applies when there are no tiers, no comparable
+  target, or no tier is reached.
+
+Accruals carry `tier_threshold_pct` and `attainment_pct`:
+
+- `tier_threshold_pct` is the tier that applied; `null` means the flat rate
+  applied.
+- `attainment_pct` is `null` when attainment was not computed, i.e. the plan
+  has no tiers or there was no comparable target.
+
+Both fields are recomputed while the accrual is still `accrued`, with
+attainment taken as of the original won time. They are frozen once the
+accrual is approved.
+
 - Lists and the summary use the `{data, meta}` envelope; approve returns the
   accrual, pay returns `{data: [accruals]}`, sync returns
   `{scanned, created, no_plan}`.
