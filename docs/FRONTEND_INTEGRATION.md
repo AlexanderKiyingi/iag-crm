@@ -258,6 +258,96 @@ by `claims.Email` as owner.
 - 409: pay with any id not `approved`; approve a non-`accrued` row; delete a
   plan an accrual references (deactivate with `PATCH {"active": false}`).
 
+### 5.3.2 Deal workspace (0023)
+
+**Deal fields.** `GET /deals` and `GET /deals/:id` now also return the fields
+below; `POST /deals` and `PATCH /deals/:id` accept the writable ones. PATCH is
+sparse; `null` or `""` clears a nullable field.
+
+| Field | Type | Notes |
+|---|---|---|
+| `next_step` | string \| null | |
+| `next_step_due` | `"YYYY-MM-DD"` \| null | 400 if not a date |
+| `forecast_category` | `pipeline` \| `best_case` \| `commit` \| `closed` \| `omitted` | Effective value. When never set it is derived: won/lost → `closed`; probability ≥ 70 → `commit`; ≥ 40 → `best_case`; else `pipeline`. Send `null` to go back to derived. |
+| `forecast_category_set` | bool | Read-only. true when a user chose the category. |
+| `lost_reason` | string \| null | Cleared automatically when the deal leaves `lost`. |
+| `won_at`, `lost_at` | RFC 3339 \| null | Read-only. `won_at` is set when a deal is created already won, and is kept (not re-stamped) when it is marked won again. |
+| `closed_at` | RFC 3339 \| null | Read-only. `won_at`, else `lost_at`. |
+| `line_items` | array (never null) | `{id, product, description, quantity, unit_price, discount_pct, term_months \| null, total}`. `id` is assigned when omitted; `total` is computed by the server: quantity × unit_price × (1 − discount_pct/100), rounded to 2 dp. When the array is non-empty, `amount` is the sum of totals and any client `amount` is ignored, also on a later PATCH that sends only `amount`. Sending `[]` clears the breakdown and lets `amount` be set directly again. |
+
+`close_date` keeps its existing timestamp serialisation.
+
+**Mark lost.** `POST /deals/:id/lost` `{reason}` (`deals.update`). `reason` is
+required (400 if blank). Moves the deal to `lost` through the same store path
+and transaction as `PATCH /deals/:id/stage` (history row, commission reversal),
+then sets `lost_reason`. `lost_at` is kept if the deal was already lost. A
+sales rep gets 404 for another rep's deal. Returns the deal.
+
+**Change history.** `GET /deals/:id/history` (`deals.read`; reps only for their
+own deals) → `{data:[{changed_at, changed_by, field, from, to}]}`, newest
+first. One row per changed field per write, written in the write's
+transaction by create, PATCH, stage change, won, lost and lead conversion.
+Fields: `stage`, `amount`, `currency`, `close_date` (`"YYYY-MM-DD"`),
+`probability`, `forecast_category` (the effective value, so a probability
+change that moves the derived category also logs a row) and `owner`. On create
+every field with a value gets a row with `from: null`. `changed_by` is the
+token's name, else its email, else `system`. Deals edited only before 0023
+have no history.
+
+**Slippage / waterfall.** `GET /deals/slippage?period=YYYY-Qn[&owner=]`
+(`deals.read`; UTC calendar quarter, default the current one; 400 on a bad
+period; reps see only their own deals) →
+
+```json
+{"data":[{"currency":"USD","starting":0,"added":0,"pulled_in":0,"slipped_out":0,"won":0,"lost":0,"ending":0,
+          "starting_count":0,"added_count":0,"pulled_in_count":0,"slipped_out_count":0,
+          "won_count":0,"lost_count":0,"ending_count":0}],
+ "meta":{"total":1,"period":"2026-Q4","period_start":"2026-10-01","period_end":"2026-12-31","as_of":"<RFC 3339>"}}
+```
+
+Population: open (not won/lost) deals whose `close_date` is inside the
+quarter. The window runs from the quarter start to `as_of` = min(now, quarter
+end), replaying `crm_deal_history`:
+
+- `starting`: in the population at the quarter start.
+- `added`: created in the window with a close date in the quarter (a deal
+  created already won/lost counts here and then in won/lost). A deal
+  reopened from won/lost into the population also counts as added.
+- `pulled_in`: close date moved into the quarter from outside it. That is
+  usually from a later date, but a move from an earlier date or from no date
+  counts too.
+- `slipped_out`: close date moved from inside the quarter to outside it. That
+  is usually to a later date, but a move to an earlier date or a cleared date
+  counts too.
+- `won` / `lost`: left the population by being won / lost in the window.
+- `ending`: in the population at `as_of`. For the current quarter that is
+  "open and closing in the quarter now". For a past quarter it is the position
+  at quarter end. For a future quarter, starting = ending = today's position.
+
+Counts always reconcile: starting + added + pulled_in − slipped_out − won −
+lost = ending. Money is valued at each event: a won or lost exit at the closing
+amount, other moves at the amount before the move, ending at `as_of`. So money
+reconciles unless an amount or currency changed while the deal was in the
+population. **No history before 0023:** a deal without history rows is
+reconstructed from its current values. The exception is that a deal now won or
+lost counts as open until its `won_at` / `lost_at`.
+
+**Notification preferences.** `GET` / `PUT /notification-preferences`. Any
+authenticated user, for themselves only; there is no permission code (401
+without a token). The key is the token email, lower-cased, or the subject when
+the token has no email.
+
+```json
+{"data":{"events":{"deal_assigned":{"in_app":true,"email":false}, "deal_stage_changed":{…}, "deal_won":{…},
+  "deal_lost":{…}, "follow_up_due":{…}, "commission_approved":{…}, "commission_paid":{…}, "mention":{…}}}}
+```
+
+PUT takes `{"events":{…}}` with the same shape and returns the stored result.
+It answers 400 for an unknown top-level key, event or channel, or for a
+non-boolean value. The default is in_app true, email false. An event or
+channel left out of a PUT is stored at its default, because PUT replaces the
+whole set. Preferences are only stored: no delivery reads them yet.
+
 ### 5.4 Marketing
 
 | Area | Key routes |

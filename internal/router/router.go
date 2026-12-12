@@ -48,10 +48,16 @@ func New(opts Options) *gin.Engine {
 		v1.Use(opts.PlatformAuth.AttachPrincipal())
 	}
 	v1.Use(middleware.RequestAudit(opts.Repo))
+	// Who made a change, for store-level history (crm_deal_history.changed_by).
+	v1.Use(func(c *gin.Context) {
+		c.Request = c.Request.WithContext(store.WithActor(c.Request.Context(), auth.ActorName(c)))
+		c.Next()
+	})
 	v1.Use(middleware.ResolveLegacyID(opts.Repo))
 
 	registerPlatformRoutes(v1, api)
 	registerDashboardRoutes(v1, api)
+	registerDealWorkspaceRoutes(v1, api)
 	registerModuleRecordRoutes(v1, api)
 	registerExternalRoutes(v1, api)
 	registerSalesRoutes(v1, api)
@@ -374,4 +380,15 @@ func securityHeaders() gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+// registerDealWorkspaceRoutes: deal change history, mark-lost, the slippage
+// waterfall (0023), and the caller's own notification preferences. Deal routes
+// reuse the deal permission codes; preferences need only a valid token.
+func registerDealWorkspaceRoutes(v1 *gin.RouterGroup, api *handlers.API) {
+	v1.GET("/deals/slippage", auth.RequirePerm("deals.read"), api.GetDealSlippage)
+	v1.GET("/deals/:id/history", auth.RequirePerm("deals.read"), api.GetDealHistory)
+	v1.POST("/deals/:id/lost", auth.RequirePerm("deals.update"), api.MarkDealLost)
+	v1.GET("/notification-preferences", api.GetNotificationPreferences)
+	v1.PUT("/notification-preferences", api.PutNotificationPreferences)
 }

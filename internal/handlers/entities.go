@@ -335,7 +335,8 @@ func (h *API) CreateDeal(c *gin.Context) {
 	stampOwner(c, &in.Owner)
 	if !requireVocab(c, "stage", in.Stage, models.DealStages) ||
 		!requireRange(c, "probability", in.Probability, 0, 100) ||
-		!requireCurrency(c, &in.Currency) {
+		!requireCurrency(c, &in.Currency) ||
+		!validateDealCreateWorkspace(c, &in) {
 		return
 	}
 	// In a transaction so a deal created already won and its commission
@@ -363,7 +364,8 @@ func (h *API) PatchDeal(c *gin.Context) {
 	if !guardOwnerPatch(c, patch) ||
 		!patchVocab(c, patch, "stage", models.DealStages) ||
 		!patchRange(c, patch, "probability", 0, 100) ||
-		!patchCurrency(c, patch) {
+		!patchCurrency(c, patch) ||
+		!validateDealPatchWorkspace(c, patch) {
 		return
 	}
 	var item models.Deal
