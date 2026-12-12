@@ -236,11 +236,15 @@ func (r *Repository) InsightsSummary(ctx context.Context) (map[string]any, error
 	}, nil
 }
 
-func (r *Repository) AISuggestions(ctx context.Context) ([]map[string]any, error) {
+// AISuggestions lists follow-up prompts for the largest late-stage deals.
+// scope, when set, confines them to that owner's deals: these are deal rows
+// (id, name, account), and the copilot also feeds them to the model.
+func (r *Repository) AISuggestions(ctx context.Context, scope string) ([]map[string]any, error) {
 	rows, err := r.db(ctx).Query(ctx, `
 		SELECT id, name, account_name, stage, amount FROM crm_deals
-		WHERE stage IN ('negotiation','proposal') ORDER BY amount DESC LIMIT 5
-	`)
+		WHERE stage IN ('negotiation','proposal') AND ($1 = '' OR owner = $1)
+		ORDER BY amount DESC LIMIT 5
+	`, scope)
 	if err != nil {
 		return nil, err
 	}

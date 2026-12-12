@@ -262,11 +262,17 @@ type Notification struct {
 	Go    string `json:"go"`
 }
 
+// PipelineColumn is one board column. Count, Amount and WeightedSum are over
+// every deal in the stage; Deals holds at most the board cap, Shown is
+// len(Deals), and Truncated is true when Count > Shown.
 type PipelineColumn struct {
 	Stage       string  `json:"stage"`
 	Label       string  `json:"label"`
 	Count       int     `json:"count"`
+	Amount      float64 `json:"amount"`
 	WeightedSum float64 `json:"weighted_sum"`
+	Shown       int     `json:"shown"`
+	Truncated   bool    `json:"truncated"`
 	Deals       []Deal  `json:"deals"`
 }
 

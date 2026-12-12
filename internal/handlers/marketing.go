@@ -1,14 +1,17 @@
 package handlers
 
 import (
-	"strconv"
+	"context"
 	"errors"
 	"log/slog"
 	"net/http"
+	"strconv"
 	"strings"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/middleware"
@@ -95,10 +98,69 @@ func genericCreate(c *gin.Context, fn func(ctx *gin.Context, in map[string]any) 
 	}
 	item, err := fn(c, in)
 	if err != nil {
-		apierr.JSONStatus(c, http.StatusInternalServerError, "create failed")
+		writeFailed(c, err, "create failed")
 		return
 	}
 	c.JSON(http.StatusCreated, item)
+}
+
+// writeFailed answers a failed marketing write with the status the cause
+// deserves. These helpers used to answer every failure with a bare 500 — an
+// unknown id, a missing required field and a value of the wrong type all read
+// as a server fault, and a PATCH to a deleted record looked like an outage.
+//
+//   - pgx.ErrNoRows                 -> 404
+//   - store.ErrInvalidInput         -> 400 with the store's message
+//   - store.ErrConflict             -> 409 with the store's message
+//   - 23502 not_null_violation      -> 400 "<column> is required"
+//   - 23505 unique, 23514 check     -> 400 naming the constraint
+//   - 23503 foreign_key_violation   -> 400 referenced record not found
+//   - 22P02, 22007, 22008, 22003    -> 400 invalid value
+//
+// Anything else is logged and stays 500.
+func writeFailed(c *gin.Context, err error, msg string) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		notFound(c)
+		return
+	}
+	if errors.Is(err, store.ErrInvalidInput) {
+		badRequest(c, err.Error())
+		return
+	}
+	if errors.Is(err, store.ErrConflict) {
+		apierr.JSONStatus(c, http.StatusConflict, err.Error())
+		return
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "23502":
+			badRequest(c, pgErr.ColumnName+" is required")
+			return
+		case "23505":
+			badRequest(c, "duplicate value violates "+pgErr.ConstraintName)
+			return
+		case "23514":
+			badRequest(c, "value violates "+pgErr.ConstraintName)
+			return
+		case "23503":
+			badRequest(c, "referenced record not found")
+			return
+		case "22P02", "22007", "22008", "22003":
+			badRequest(c, "invalid value: "+pgErr.Message)
+			return
+		}
+	}
+	slog.Error("marketing write failed", "path", c.FullPath(), "err", err)
+	apierr.JSONStatus(c, http.StatusInternalServerError, msg)
+}
+
+// validRecordID reports whether id can name a row. Every marketing register's
+// id is a uuid (0011_uuid_entity_ids.sql), so anything else is an unknown id:
+// answered 404 rather than reaching Postgres as an invalid uuid literal.
+func validRecordID(id string) bool {
+	_, err := uuid.Parse(id)
+	return err == nil
 }
 
 func (h *API) MarketingHub(c *gin.Context) {
@@ -345,7 +407,7 @@ func (h *API) InsightsSummary(c *gin.Context) {
 }
 
 func (h *API) AISuggestions(c *gin.Context) {
-	items, err := h.Repo.AISuggestions(c.Request.Context())
+	items, err := h.Repo.AISuggestions(c.Request.Context(), viewerScope(c))
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "ai suggestions failed")
 		return
@@ -367,7 +429,7 @@ func (h *API) AICopilotChat(c *gin.Context) {
 		return
 	}
 
-	suggestions, _ := h.Repo.AISuggestions(c.Request.Context())
+	suggestions, _ := h.Repo.AISuggestions(c.Request.Context(), viewerScope(c))
 	actions := []map[string]any{}
 	for _, s := range suggestions {
 		if id, ok := s["deal_id"].(string); ok {
@@ -412,15 +474,23 @@ func copilotSystemPrompt(suggestions []map[string]any) string {
 }
 
 func genericGet(c *gin.Context, fn func(ctx *gin.Context, id string) (map[string]any, error)) {
+	if !validRecordID(c.Param("id")) {
+		notFound(c)
+		return
+	}
 	item, err := fn(c, c.Param("id"))
 	if err != nil {
-		notFound(c)
+		writeFailed(c, err, "get failed")
 		return
 	}
 	c.JSON(http.StatusOK, item)
 }
 
 func genericPatch(c *gin.Context, fn func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error)) {
+	if !validRecordID(c.Param("id")) {
+		notFound(c)
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -428,15 +498,19 @@ func genericPatch(c *gin.Context, fn func(ctx *gin.Context, id string, patch map
 	}
 	item, err := fn(c, c.Param("id"), patch)
 	if err != nil {
-		apierr.JSONStatus(c, http.StatusInternalServerError, "update failed")
+		writeFailed(c, err, "update failed")
 		return
 	}
 	c.JSON(http.StatusOK, item)
 }
 
 func genericDelete(c *gin.Context, fn func(ctx *gin.Context, id string) error) {
-	if err := fn(c, c.Param("id")); err != nil {
+	if !validRecordID(c.Param("id")) {
 		notFound(c)
+		return
+	}
+	if err := fn(c, c.Param("id")); err != nil {
+		writeFailed(c, err, "delete failed")
 		return
 	}
 	c.Status(http.StatusNoContent)
@@ -449,9 +523,12 @@ func (h *API) GetSegment(c *gin.Context) {
 }
 func (h *API) PatchSegment(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_segments", id, patch, map[string]string{
-			"name": "name", "kind": "kind", "refresh": "refresh", "rules": "rules",
-		})
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_segments", id, patch, []store.PatchField{
+			{Key: "name", Col: "name", Kind: store.FieldText},
+			{Key: "kind", Col: "kind", Kind: store.FieldText},
+			{Key: "refresh", Col: "refresh", Kind: store.FieldText},
+			{Key: "rules", Col: "rules", Kind: store.FieldText},
+		}, "name, kind, refresh, rules, member_count")
 	})
 }
 func (h *API) DeleteSegment(c *gin.Context) {
@@ -467,9 +544,13 @@ func (h *API) GetJourney(c *gin.Context) {
 }
 func (h *API) PatchJourney(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_journeys", id, patch, map[string]string{
-			"name": "name", "trigger": "trigger", "template": "template", "goal": "goal", "status": "status",
-		})
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_journeys", id, patch, []store.PatchField{
+			{Key: "name", Col: "name", Kind: store.FieldText},
+			{Key: "trigger", Col: "trigger", Kind: store.FieldText},
+			{Key: "template", Col: "template", Kind: store.FieldText},
+			{Key: "goal", Col: "goal", Kind: store.FieldText},
+			{Key: "status", Col: "status", Kind: store.FieldText},
+		}, "name, trigger, template, goal, status, enrolled, conversion")
 	})
 }
 func (h *API) DeleteJourney(c *gin.Context) {
@@ -485,9 +566,17 @@ func (h *API) GetPersona(c *gin.Context) {
 }
 func (h *API) PatchPersona(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_personas", id, patch, map[string]string{
-			"name": "name", "buyer_role": "buyer_role", "region": "region", "story": "story",
-		})
+		// seniority and content_tags are read by create but were ignored by PATCH.
+		// content_tags is a TEXT column (comma separated); an array of strings is
+		// accepted and joined.
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_personas", id, patch, []store.PatchField{
+			{Key: "name", Col: "name", Kind: store.FieldText},
+			{Key: "buyer_role", Col: "buyer_role", Kind: store.FieldText},
+			{Key: "region", Col: "region", Kind: store.FieldText},
+			{Key: "seniority", Col: "seniority", Kind: store.FieldText},
+			{Key: "content_tags", Col: "content_tags", Kind: store.FieldTags},
+			{Key: "story", Col: "story", Kind: store.FieldText},
+		}, "name, buyer_role, region, seniority, content_tags, story")
 	})
 }
 func (h *API) DeletePersona(c *gin.Context) {
@@ -503,9 +592,18 @@ func (h *API) GetMarketingEvent(c *gin.Context) {
 }
 func (h *API) PatchMarketingEvent(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_events", id, patch, map[string]string{
-			"name": "name", "type": "event_type", "city": "city", "status": "status",
-		})
+		// budget_usd and mql_target are read by create but were ignored by PATCH;
+		// starts_on/ends_on were read by neither, so an event's dates could not be set.
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_events", id, patch, []store.PatchField{
+			{Key: "name", Col: "name", Kind: store.FieldText},
+			{Key: "type", Col: "event_type", Kind: store.FieldText},
+			{Key: "city", Col: "city", Kind: store.FieldText},
+			{Key: "status", Col: "status", Kind: store.FieldText},
+			{Key: "budget_usd", Col: "budget_usd", Kind: store.FieldNum},
+			{Key: "mql_target", Col: "mql_target", Kind: store.FieldInt},
+			{Key: "starts_on", Col: "starts_on", Kind: store.FieldDate},
+			{Key: "ends_on", Col: "ends_on", Kind: store.FieldDate},
+		}, "name, event_type, city, starts_on, ends_on, budget_usd, mql_target, registrations, status")
 	})
 }
 func (h *API) DeleteMarketingEvent(c *gin.Context) {
@@ -521,9 +619,13 @@ func (h *API) GetContentAsset(c *gin.Context) {
 }
 func (h *API) PatchContentAsset(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_content_assets", id, patch, map[string]string{
-			"name": "name", "type": "asset_type", "format": "format", "tags": "tags", "status": "status",
-		})
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_content_assets", id, patch, []store.PatchField{
+			{Key: "name", Col: "name", Kind: store.FieldText},
+			{Key: "type", Col: "asset_type", Kind: store.FieldText},
+			{Key: "format", Col: "format", Kind: store.FieldText},
+			{Key: "tags", Col: "tags", Kind: store.FieldTags},
+			{Key: "status", Col: "status", Kind: store.FieldText},
+		}, "name, asset_type, format, tags, status, usage_count")
 	})
 }
 func (h *API) DeleteContentAsset(c *gin.Context) {
@@ -539,9 +641,12 @@ func (h *API) GetEmailSend(c *gin.Context) {
 }
 func (h *API) PatchEmailSend(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_email_sends", id, patch, map[string]string{
-			"subject": "subject", "template": "template", "status": "status", "body": "body",
-		})
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_email_sends", id, patch, []store.PatchField{
+			{Key: "subject", Col: "subject", Kind: store.FieldText},
+			{Key: "template", Col: "template", Kind: store.FieldText},
+			{Key: "status", Col: "status", Kind: store.FieldText},
+			{Key: "body", Col: "body", Kind: store.FieldText},
+		}, "subject, template, status, scheduled_at, open_rate")
 	})
 }
 func (h *API) DeleteEmailSend(c *gin.Context) {
@@ -565,9 +670,11 @@ func (h *API) GetSocialPost(c *gin.Context) {
 func (h *API) PatchSocialPost(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
 		coerceSocialPatch(patch)
-		if _, err := h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_social_posts", id, patch, map[string]string{
-			"platforms": "platforms", "content": "content", "status": "status",
-		}); err != nil {
+		if _, err := h.Repo.PatchRow(ctx.Request.Context(), "crm_social_posts", id, patch, []store.PatchField{
+			{Key: "platforms", Col: "platforms", Kind: store.FieldText},
+			{Key: "content", Col: "content", Kind: store.FieldText},
+			{Key: "status", Col: "status", Kind: store.FieldText},
+		}, "platforms, content, status, scheduled_at"); err != nil {
 			return nil, err
 		}
 		return h.Repo.GetSocialPost(ctx.Request.Context(), id)
@@ -601,9 +708,12 @@ func (h *API) GetSEOKeyword(c *gin.Context) {
 }
 func (h *API) PatchSEOKeyword(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_seo_keywords", id, patch, map[string]string{
-			"term": "term", "intent": "intent", "locale": "locale", "landing_page": "landing_page",
-		})
+		return h.Repo.PatchRow(ctx.Request.Context(), "crm_seo_keywords", id, patch, []store.PatchField{
+			{Key: "term", Col: "term", Kind: store.FieldText},
+			{Key: "intent", Col: "intent", Kind: store.FieldText},
+			{Key: "locale", Col: "locale", Kind: store.FieldText},
+			{Key: "landing_page", Col: "landing_page", Kind: store.FieldText},
+		}, "term, intent, locale, landing_page, rank")
 	})
 }
 func (h *API) DeleteSEOKeyword(c *gin.Context) {
@@ -614,14 +724,20 @@ func (h *API) DeleteSEOKeyword(c *gin.Context) {
 
 func (h *API) GetBudgetPlan(c *gin.Context) {
 	genericGet(c, func(ctx *gin.Context, id string) (map[string]any, error) {
-		return h.Repo.GetGenericRow(ctx.Request.Context(), "crm_budget_plans", "name, quarter, owner, channels, mql_target, sql_target, won_target", id)
+		return h.Repo.GetGenericRow(ctx.Request.Context(), "crm_budget_plans", store.BudgetPlanCols, id)
 	})
 }
+// PatchBudgetPlan: every create field is patchable (see store.PatchBudgetPlan
+// for the published-plan rule and the channels merge).
 func (h *API) PatchBudgetPlan(c *gin.Context) {
 	genericPatch(c, func(ctx *gin.Context, id string, patch map[string]any) (map[string]any, error) {
-		return h.Repo.PatchGenericRow(ctx.Request.Context(), "crm_budget_plans", id, patch, map[string]string{
-			"name": "name", "quarter": "quarter", "owner": "owner",
+		var item map[string]any
+		err := h.Repo.WithinTx(ctx.Request.Context(), func(tx context.Context) error {
+			var e error
+			item, e = h.Repo.PatchBudgetPlan(tx, id, patch)
+			return e
 		})
+		return item, err
 	})
 }
 func (h *API) DeleteBudgetPlan(c *gin.Context) {
@@ -638,8 +754,11 @@ func (h *API) PublishBudgetPlan(c *gin.Context) {
 		badRequest(c, "id required")
 		return
 	}
-	row, err := h.Repo.GetGenericRow(c.Request.Context(), "crm_budget_plans",
-		"name, quarter, owner, channels, mql_target, sql_target, won_target", id)
+	if !validRecordID(id) {
+		apierr.JSONStatus(c, http.StatusNotFound, "budget plan not found")
+		return
+	}
+	row, err := h.Repo.GetGenericRow(c.Request.Context(), "crm_budget_plans", store.BudgetPlanCols, id)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			apierr.JSONStatus(c, http.StatusNotFound, "budget plan not found")
@@ -648,12 +767,22 @@ func (h *API) PublishBudgetPlan(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "could not load budget plan")
 		return
 	}
-	if h.Events == nil {
+	// Finance's consumer parses only the 2027-Q1 / Q1 2027 shapes and drops
+	// anything else without telling anyone, so refuse here where it is seen.
+	if q, _ := row["quarter"].(string); !store.ValidQuarter(q) {
+		badRequest(c, "quarter must look like 2027-Q1 or Q1 2027 before the plan can be published")
+		return
+	}
+	// A disabled bus accepts the event and drops it; answering "published"
+	// (and stamping published_at) would record a publish that never happened.
+	if !h.Events.Enabled() {
 		apierr.JSONStatus(c, http.StatusServiceUnavailable, "event bus not configured")
 		return
 	}
+	publishRef := uuid.NewString()
 	payload := map[string]any{
 		"budgetPlanId": id,
+		"publishRef":   publishRef,
 		"name":         row["name"],
 		"quarter":      row["quarter"],
 		"owner":        row["owner"],
@@ -662,12 +791,27 @@ func (h *API) PublishBudgetPlan(c *gin.Context) {
 		"sqlTarget":    row["sql_target"],
 		"wonTarget":    row["won_target"],
 	}
-	if err := h.Events.EnqueueCommercial(c.Request.Context(), events.TypeMarketingBudgetPublished, payload, id); err != nil {
+	// The event and the published_at stamp commit together (outbox), so the
+	// plan never claims a publish that was not enqueued, nor the reverse.
+	if err := h.Repo.WithinTx(c.Request.Context(), func(ctx context.Context) error {
+		if err := h.Events.EnqueueCommercial(ctx, events.TypeMarketingBudgetPublished, payload, id); err != nil {
+			return err
+		}
+		return h.Repo.MarkBudgetPlanPublished(ctx, id, publishRef)
+	}); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			apierr.JSONStatus(c, http.StatusNotFound, "budget plan not found")
+			return
+		}
 		slog.Error("publish marketing budget", "id", id, "err", err)
 		apierr.JSONStatus(c, http.StatusInternalServerError, "could not publish marketing budget")
 		return
 	}
-	c.JSON(http.StatusAccepted, gin.H{"published": true, "id": id, "event": events.TypeMarketingBudgetPublished})
+	plan, _ := h.Repo.GetGenericRow(c.Request.Context(), "crm_budget_plans", store.BudgetPlanCols, id)
+	c.JSON(http.StatusAccepted, gin.H{
+		"published": true, "id": id, "event": events.TypeMarketingBudgetPublished,
+		"publish_ref": publishRef, "plan": plan,
+	})
 }
 
 func (h *API) GetSEOAuditJob(c *gin.Context) {
@@ -690,12 +834,13 @@ func (h *API) GetDealForecast(c *gin.Context) {
 	if days <= 0 || days > 365 {
 		days = 90
 	}
-	forecast, err := h.Repo.DealForecast(c.Request.Context(), days)
+	scope := viewerScope(c)
+	forecast, err := h.Repo.DealForecast(c.Request.Context(), days, scope)
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "forecast failed")
 		return
 	}
-	summary, _ := h.Repo.PipelineSummary(c.Request.Context())
+	summary, _ := h.Repo.PipelineSummary(c.Request.Context(), scope)
 	forecast["summary"] = summary
 	c.JSON(http.StatusOK, forecast)
 }

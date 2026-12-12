@@ -205,7 +205,7 @@ func (r *Repository) CreatePersona(ctx context.Context, in map[string]any) (map[
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_personas (id, name, buyer_role, region, seniority, content_tags, story, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,NOW(),NOW())
-	`, id, str(in, "name"), str(in, "buyer_role"), str(in, "region"), str(in, "seniority"), str(in, "content_tags"), str(in, "story"))
+	`, id, str(in, "name"), str(in, "buyer_role"), str(in, "region"), str(in, "seniority"), tags(in, "content_tags"), str(in, "story"))
 	if err != nil {
 		return nil, err
 	}
@@ -218,10 +218,22 @@ func (r *Repository) ListEvents(ctx context.Context, opts ListOpts) ([]map[strin
 
 func (r *Repository) CreateEvent(ctx context.Context, in map[string]any) (map[string]any, error) {
 	id := r.NewID()
+	// starts_on / ends_on are listed and shown but were read by neither create
+	// nor PATCH, so an event's dates could never be set.
+	var dates [2]any
+	for n, k := range []string{"starts_on", "ends_on"} {
+		if v, ok := in[k].(string); ok {
+			d, err := parseDateField(k, v)
+			if err != nil {
+				return nil, err
+			}
+			dates[n] = d
+		}
+	}
 	_, err := r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_events (id, name, event_type, city, budget_usd, mql_target, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,NOW(),NOW())
-	`, id, str(in, "name"), str(in, "type"), str(in, "city"), num(in, "budget_usd"), intNum(in, "mql_target"))
+		INSERT INTO crm_events (id, name, event_type, city, budget_usd, mql_target, starts_on, ends_on, created_at, updated_at)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW())
+	`, id, str(in, "name"), str(in, "type"), str(in, "city"), num(in, "budget_usd"), intNum(in, "mql_target"), dates[0], dates[1])
 	if err != nil {
 		return nil, err
 	}
@@ -237,7 +249,7 @@ func (r *Repository) CreateContentAsset(ctx context.Context, in map[string]any) 
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_content_assets (id, name, asset_type, format, tags, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,NOW(),NOW())
-	`, id, str(in, "name"), str(in, "type"), str(in, "format"), str(in, "tags"))
+	`, id, str(in, "name"), str(in, "type"), str(in, "format"), tags(in, "tags"))
 	if err != nil {
 		return nil, err
 	}
@@ -345,12 +357,24 @@ func (r *Repository) CreateSEOKeyword(ctx context.Context, in map[string]any) (m
 }
 
 func (r *Repository) ListBudgetPlans(ctx context.Context, opts ListOpts) ([]map[string]any, int, error) {
-	return r.listGeneric(ctx, "crm_budget_plans", opts, "name, quarter, owner, channels, mql_target, sql_target, won_target")
+	return r.listGeneric(ctx, "crm_budget_plans", opts, BudgetPlanCols)
 }
 
 func (r *Repository) CreateBudgetPlan(ctx context.Context, in map[string]any) (map[string]any, error) {
+	if q := str(in, "quarter"); q != "" && !ValidQuarter(q) {
+		return nil, invalidField("quarter", "must look like 2027-Q1 or Q1 2027")
+	}
+	// channels defaults to {} (it used to be stored as JSON null when absent)
+	// and must be an object of non-negative numbers, the shape every read sums.
+	ch := []byte("{}")
+	if raw, ok := in["channels"]; ok && raw != nil {
+		v, err := coerceField(PatchField{Key: "channels", Kind: FieldJSONMerge}, raw)
+		if err != nil {
+			return nil, err
+		}
+		ch = []byte(v.(string))
+	}
 	id := r.NewID()
-	ch, _ := json.Marshal(in["channels"])
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_budget_plans (id, name, quarter, owner, channels, mql_target, sql_target, won_target, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,NOW(),NOW())
@@ -501,6 +525,13 @@ func str(m map[string]any, k string) string {
 	return ""
 }
 
+// tags reads a tag field sent either as the stored comma-separated string or
+// as an array of strings; anything else is "".
+func tags(m map[string]any, k string) string {
+	s, _ := tagsValue(m[k])
+	return s
+}
+
 func num(m map[string]any, k string) float64 {
 	switch v := m[k].(type) {
 	case float64:
@@ -551,4 +582,80 @@ func (r *Repository) listGeneric(ctx context.Context, table string, opts ListOpt
 		out = append(out, row)
 	}
 	return out, total, rows.Err()
+}
+
+// BudgetPlanCols is what every budget-plan read returns.
+const BudgetPlanCols = "name, quarter, owner, channels, mql_target, sql_target, won_target, published_at, publish_ref"
+
+var budgetPlanFields = []PatchField{
+	{Key: "name", Col: "name", Kind: FieldText},
+	{Key: "quarter", Col: "quarter", Kind: FieldText},
+	{Key: "owner", Col: "owner", Kind: FieldText},
+	{Key: "channels", Col: "channels", Kind: FieldJSONMerge},
+	{Key: "mql_target", Col: "mql_target", Kind: FieldInt},
+	{Key: "sql_target", Col: "sql_target", Kind: FieldInt},
+	{Key: "won_target", Col: "won_target", Kind: FieldNumRequired},
+}
+
+// budgetPlanFinanceKeys are the fields finance received on publish.
+var budgetPlanFinanceKeys = []string{"quarter", "channels", "mql_target", "sql_target", "won_target"}
+
+// PatchBudgetPlan applies a budget-plan edit. PATCH used to accept only
+// name/quarter/owner, so a plan's channel amounts and targets were fixed at
+// create time. All the create fields are now patchable; channels merges per
+// key ({"channels":{"email":5000}} changes email and keeps the rest).
+//
+// Rule for published plans: once published (published_at set), changing what
+// finance received — quarter, channels or targets — is refused with
+// ErrConflict unless the body carries "reopen": true. Reopening clears
+// published_at/publish_ref so the plan reads as unpublished until it is
+// published again; finance keeps the figures it was sent until then. Name and
+// owner stay freely editable. Call inside a transaction (the handler does) so
+// the lock holds across the check and the update.
+func (r *Repository) PatchBudgetPlan(ctx context.Context, id string, patch map[string]any) (map[string]any, error) {
+	if raw, ok := patch["quarter"]; ok {
+		q, isStr := raw.(string)
+		if !isStr || !ValidQuarter(q) {
+			return nil, invalidField("quarter", "must look like 2027-Q1 or Q1 2027")
+		}
+	}
+	touchesFinance := false
+	for _, k := range budgetPlanFinanceKeys {
+		if _, ok := patch[k]; ok {
+			touchesFinance = true
+			break
+		}
+	}
+	if touchesFinance {
+		var publishedAt *time.Time
+		if err := r.db(ctx).QueryRow(ctx,
+			`SELECT published_at FROM crm_budget_plans WHERE id = $1 FOR UPDATE`, id,
+		).Scan(&publishedAt); err != nil {
+			return nil, err
+		}
+		if publishedAt != nil {
+			if reopen, _ := patch["reopen"].(bool); !reopen {
+				return nil, fmt.Errorf(`%w: plan was published to finance at %s; send "reopen": true to change its quarter, amounts or targets (it must then be published again)`,
+					ErrConflict, publishedAt.UTC().Format(time.RFC3339))
+			}
+			if _, err := r.db(ctx).Exec(ctx,
+				`UPDATE crm_budget_plans SET published_at = NULL, publish_ref = NULL WHERE id = $1`, id); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return r.PatchRow(ctx, "crm_budget_plans", id, patch, budgetPlanFields, BudgetPlanCols)
+}
+
+// MarkBudgetPlanPublished records a successful publish on the plan.
+func (r *Repository) MarkBudgetPlanPublished(ctx context.Context, id, ref string) error {
+	tag, err := r.db(ctx).Exec(ctx,
+		`UPDATE crm_budget_plans SET published_at = NOW(), publish_ref = $2, updated_at = NOW() WHERE id = $1`, id, ref)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
 }
