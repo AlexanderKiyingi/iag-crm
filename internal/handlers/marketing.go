@@ -72,7 +72,16 @@ func (h *API) PermissionsCatalog(c *gin.Context) {
 }
 
 func (h *API) Lookups(c *gin.Context) {
-	items, err := h.Repo.Lookups(c.Request.Context(), c.Param("kind"))
+	opts := store.LookupOpts{Q: c.Query("q")}
+	if raw := strings.TrimSpace(c.Query("limit")); raw != "" {
+		n, err := strconv.Atoi(raw)
+		if err != nil || n < 1 {
+			apierr.JSONStatus(c, http.StatusBadRequest, "limit must be a positive integer")
+			return
+		}
+		opts.Limit = n
+	}
+	items, err := h.Repo.Lookups(c.Request.Context(), c.Param("kind"), opts)
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusBadRequest, err.Error())
 		return
