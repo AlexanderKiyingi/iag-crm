@@ -172,7 +172,7 @@ layout, RBAC pages/modals, and API prefix in one round-trip.
 | Method | Path | Purpose |
 |---|---|---|
 | GET | `/auth/session` | Session + permissions only (lighter than bootstrap) |
-| GET | `/lookups/:kind` | Modal dropdown data |
+| GET | `/lookups/:kind?q=&limit=` | Modal dropdown data. `q` = case-insensitive contains on the label (plus code/email where the kind has them); `limit` defaults to the kind's page (200 for records) and is clamped to 200. Items carry `detail` (code/email) to tell same-named records apart. |
 | GET | `/search?q=` | Global search |
 | GET | `/notifications` | In-app notifications |
 | GET | `/platform/status` | Upstream health (staff) |

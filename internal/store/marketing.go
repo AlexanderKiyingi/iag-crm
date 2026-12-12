@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -13,88 +14,189 @@ type LookupItem struct {
 	ID    string `json:"id"`
 	Label string `json:"label"`
 	Extra string `json:"extra,omitempty"`
+	// Detail tells apart two records that share a label (two "Acme Ltd"
+	// accounts): the account code or email, a contact's email. Empty for kinds
+	// whose labels are unique by construction (the DISTINCT vocabularies).
+	Detail string `json:"detail,omitempty"`
 }
 
-func (r *Repository) Lookups(ctx context.Context, kind string) ([]LookupItem, error) {
-	switch kind {
-	case "accounts":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(segment,'') FROM crm_accounts ORDER BY name LIMIT 200`)
-	case "contacts":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(account_name,'') FROM crm_contacts WHERE status <> 'inactive' ORDER BY name LIMIT 200`)
-	case "deals":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(account_name,'') FROM crm_deals ORDER BY updated_at DESC LIMIT 200`)
-	case "leads":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(company,'') FROM crm_leads ORDER BY updated_at DESC LIMIT 200`)
-	case "segments":
-		return r.lookupQuery(ctx, `SELECT id, name, '' FROM crm_segments ORDER BY name LIMIT 200`)
-	case "campaigns":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(campaign_type,'') FROM crm_campaigns ORDER BY name LIMIT 200`)
-	case "journeys":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(trigger,'') FROM crm_journeys ORDER BY name LIMIT 200`)
-	case "personas":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(buyer_role,'') FROM crm_personas ORDER BY name LIMIT 200`)
-	case "events":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(event_type,'') FROM crm_events ORDER BY name LIMIT 200`)
-	case "outlets":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(dms_ref,'') FROM crm_outlets ORDER BY name LIMIT 200`)
-	case "contentLib":
-		return r.lookupQuery(ctx, `SELECT id, name, COALESCE(asset_type,'') FROM crm_content_assets ORDER BY name LIMIT 200`)
-	case "territories":
-		// Label is the region string leads/rules match on; Extra keeps the territory name.
-		return r.lookupQuery(ctx, `
-			SELECT id,
-			       CASE WHEN TRIM(region) <> '' THEN region ELSE name END,
-			       name
-			FROM crm_territories
-			ORDER BY name
-			LIMIT 200`)
-	case "lead_sources":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(source)))
-			       TRIM(source), TRIM(source), ''
-			FROM crm_leads
-			WHERE TRIM(COALESCE(source, '')) <> ''
-			ORDER BY LOWER(TRIM(source)), updated_at DESC
-			LIMIT 100`)
-	case "quote_templates":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(template)))
-			       TRIM(template), TRIM(template), ''
-			FROM crm_quotes
-			WHERE TRIM(COALESCE(template, '')) <> ''
-			ORDER BY LOWER(TRIM(template)), updated_at DESC
-			LIMIT 100`)
-	case "incoterms":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(incoterms)))
-			       TRIM(incoterms), TRIM(incoterms), ''
-			FROM crm_quotes
-			WHERE TRIM(COALESCE(incoterms, '')) <> ''
-			ORDER BY LOWER(TRIM(incoterms)), updated_at DESC
-			LIMIT 50`)
-	case "payment_terms":
-		return r.lookupQuery(ctx, `
-			SELECT DISTINCT ON (LOWER(TRIM(payment_terms)))
-			       TRIM(payment_terms), TRIM(payment_terms), ''
-			FROM crm_quotes
-			WHERE TRIM(COALESCE(payment_terms, '')) <> ''
-			ORDER BY LOWER(TRIM(payment_terms)), updated_at DESC
-			LIMIT 50`)
-	default:
-		return nil, fmt.Errorf("unknown lookup kind: %s", kind)
+// LookupOpts narrows a lookup. The zero value is the historical behaviour: the
+// first page of the kind in its usual order, no filter.
+type LookupOpts struct {
+	// Q is a case-insensitive "contains" match on the label column, plus the
+	// code/email/company columns where the kind has them. Blank means no filter.
+	Q string
+	// Limit caps the rows returned. Zero means the kind's default; anything
+	// above MaxLookupLimit is clamped to it.
+	Limit int
+}
+
+// MaxLookupLimit is the most rows any single lookup call returns. A picker
+// that needs a record beyond it searches with Q rather than asking for more.
+const MaxLookupLimit = 200
+
+// lookupSpec is one kind's query, split so the optional search filter and the
+// limit can be added without each kind repeating them.
+type lookupSpec struct {
+	// cols selects exactly four text columns: id, label, extra, detail.
+	cols  string
+	from  string
+	where string
+	// order is the ORDER BY clause body. For DISTINCT ON kinds it must start
+	// with the DISTINCT ON expression.
+	order string
+	// distinctOn, when set, makes the query SELECT DISTINCT ON (distinctOn).
+	distinctOn string
+	// search lists the columns Q is matched against; the first is the label,
+	// which also ranks prefix matches first on non-DISTINCT kinds.
+	search []string
+	// limit is the default row cap when the caller sends none.
+	limit int
+}
+
+func distinctVocab(col, table string, limit int) lookupSpec {
+	trimmed := "TRIM(" + col + ")"
+	return lookupSpec{
+		cols:       trimmed + ", " + trimmed + ", '', ''",
+		from:       table,
+		where:      "TRIM(COALESCE(" + col + ", '')) <> ''",
+		distinctOn: "LOWER(" + trimmed + ")",
+		order:      "LOWER(" + trimmed + "), updated_at DESC",
+		search:     []string{col},
+		limit:      limit,
 	}
 }
 
-func (r *Repository) lookupQuery(ctx context.Context, q string) ([]LookupItem, error) {
-	rows, err := r.db(ctx).Query(ctx, q)
+var lookupSpecs = map[string]lookupSpec{
+	"accounts": {
+		cols:   `id, name, COALESCE(segment,''), COALESCE(NULLIF(BTRIM(code),''), NULLIF(BTRIM(email),''), '')`,
+		from:   "crm_accounts",
+		order:  "name",
+		search: []string{"name", "code", "email"},
+		limit:  200,
+	},
+	"contacts": {
+		cols:   `id, name, COALESCE(account_name,''), COALESCE(email,'')`,
+		from:   "crm_contacts",
+		where:  "status <> 'inactive'",
+		order:  "name",
+		search: []string{"name", "email", "account_name"},
+		limit:  200,
+	},
+	"deals": {
+		cols:   `id, name, COALESCE(account_name,''), ''`,
+		from:   "crm_deals",
+		order:  "updated_at DESC",
+		search: []string{"name", "account_name"},
+		limit:  200,
+	},
+	"leads": {
+		cols:   `id, name, COALESCE(company,''), COALESCE(email,'')`,
+		from:   "crm_leads",
+		order:  "updated_at DESC",
+		search: []string{"name", "company", "email"},
+		limit:  200,
+	},
+	"segments":   {cols: `id, name, '', ''`, from: "crm_segments", order: "name", search: []string{"name"}, limit: 200},
+	"campaigns":  {cols: `id, name, COALESCE(campaign_type,''), ''`, from: "crm_campaigns", order: "name", search: []string{"name"}, limit: 200},
+	"journeys":   {cols: `id, name, COALESCE(trigger,''), ''`, from: "crm_journeys", order: "name", search: []string{"name"}, limit: 200},
+	"personas":   {cols: `id, name, COALESCE(buyer_role,''), ''`, from: "crm_personas", order: "name", search: []string{"name"}, limit: 200},
+	"events":     {cols: `id, name, COALESCE(event_type,''), ''`, from: "crm_events", order: "name", search: []string{"name"}, limit: 200},
+	"outlets":    {cols: `id, name, COALESCE(dms_ref,''), ''`, from: "crm_outlets", order: "name", search: []string{"name", "dms_ref"}, limit: 200},
+	"contentLib": {cols: `id, name, COALESCE(asset_type,''), ''`, from: "crm_content_assets", order: "name", search: []string{"name"}, limit: 200},
+	"territories": {
+		// Label is the region string leads/rules match on; Extra keeps the territory name.
+		// The alias matters: Postgres names an unaliased CASE after its ELSE column
+		// ("name"), which made ORDER BY name ambiguous and failed every call.
+		cols:   `id, CASE WHEN TRIM(region) <> '' THEN region ELSE name END AS label, name, ''`,
+		from:   "crm_territories",
+		order:  "name",
+		search: []string{"region", "name"},
+		limit:  200,
+	},
+	"lead_sources":    distinctVocab("source", "crm_leads", 100),
+	"quote_templates": distinctVocab("template", "crm_quotes", 100),
+	"incoterms":       distinctVocab("incoterms", "crm_quotes", 50),
+	"payment_terms":   distinctVocab("payment_terms", "crm_quotes", 50),
+}
+
+// escapeLike makes user text literal inside an ILIKE pattern, so "50%" or
+// "a_b" match those characters rather than acting as wildcards. Postgres's
+// default LIKE escape character is the backslash.
+func escapeLike(s string) string {
+	return strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(s)
+}
+
+// buildLookupSQL renders a spec plus options into SQL and its arguments.
+func buildLookupSQL(spec lookupSpec, opts LookupOpts) (string, []any) {
+	limit := spec.limit
+	if opts.Limit > 0 {
+		limit = opts.Limit
+	}
+	if limit > MaxLookupLimit {
+		limit = MaxLookupLimit
+	}
+
+	var where []string
+	if spec.where != "" {
+		where = append(where, spec.where)
+	}
+	var args []any
+	order := spec.order
+	q := strings.TrimSpace(opts.Q)
+	if q != "" && len(spec.search) > 0 {
+		args = append(args, "%"+escapeLike(q)+"%")
+		var ors []string
+		for _, col := range spec.search {
+			ors = append(ors, "COALESCE("+col+", '') ILIKE $1")
+		}
+		where = append(where, "("+strings.Join(ors, " OR ")+")")
+		if spec.distinctOn == "" {
+			// Names that start with what was typed come before names that merely
+			// contain it — "Ac" should put "Acme" above "Bactrian".
+			args = append(args, escapeLike(q)+"%")
+			order = "CASE WHEN COALESCE(" + spec.search[0] + ", '') ILIKE $2 THEN 0 ELSE 1 END, " + order
+		}
+	}
+
+	var b strings.Builder
+	b.WriteString("SELECT ")
+	if spec.distinctOn != "" {
+		b.WriteString("DISTINCT ON (" + spec.distinctOn + ") ")
+	}
+	b.WriteString(spec.cols)
+	b.WriteString(" FROM " + spec.from)
+	if len(where) > 0 {
+		b.WriteString(" WHERE " + strings.Join(where, " AND "))
+	}
+	b.WriteString(" ORDER BY " + order)
+	args = append(args, limit)
+	b.WriteString(fmt.Sprintf(" LIMIT $%d", len(args)))
+	return b.String(), args
+}
+
+// Lookups serves picker options for one kind. Without opts it is the first
+// page in the kind's usual order; opts.Q searches the whole table, which is how
+// a picker reaches a record past the first page.
+func (r *Repository) Lookups(ctx context.Context, kind string, opts LookupOpts) ([]LookupItem, error) {
+	spec, ok := lookupSpecs[kind]
+	if !ok {
+		return nil, fmt.Errorf("unknown lookup kind: %s", kind)
+	}
+	q, args := buildLookupSQL(spec, opts)
+	return r.lookupQuery(ctx, q, args...)
+}
+
+func (r *Repository) lookupQuery(ctx context.Context, q string, args ...any) ([]LookupItem, error) {
+	rows, err := r.db(ctx).Query(ctx, q, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []LookupItem
+	out := []LookupItem{}
 	for rows.Next() {
 		var it LookupItem
-		if err := rows.Scan(&it.ID, &it.Label, &it.Extra); err != nil {
+		if err := rows.Scan(&it.ID, &it.Label, &it.Extra, &it.Detail); err != nil {
 			return nil, err
 		}
 		out = append(out, it)
