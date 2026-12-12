@@ -233,8 +233,12 @@ func (r *Repository) GetActiveEnrollment(ctx context.Context, journeyID, contact
 		FROM crm_journey_enrollments
 		WHERE journey_id = $1 AND status = 'active'
 		  AND (
-		    ($2 <> '' AND contact_id = $2)
-		    OR ($3 <> '' AND lead_id = $3)
+		    -- $2 and $3 are typed text by their first use ($2 <> ''), and
+		    -- 0011 retyped contact_id and lead_id to uuid: comparing them
+		    -- uncast failed with 42883 (uuid = text), so every enrolment
+		    -- since 0011 answered 500 "enroll failed".
+		    ($2 <> '' AND contact_id::text = $2)
+		    OR ($3 <> '' AND lead_id::text = $3)
 		    OR ($2 = '' AND $3 = '' AND $4 <> '' AND LOWER(subject_email) = LOWER($4))
 		  )
 		ORDER BY enrolled_at DESC
@@ -260,11 +264,16 @@ func (r *Repository) ClaimDueEnrollments(ctx context.Context, limit int) ([]Jour
 		UPDATE crm_journey_enrollments e
 		SET next_run_at = NOW() + INTERVAL '5 minutes', updated_at = NOW()
 		FROM (
-			SELECT id FROM crm_journey_enrollments
-			WHERE status = 'active' AND next_run_at <= NOW()
-			ORDER BY next_run_at
+			-- Only journeys that are active: a draft or paused journey's
+			-- enrolments used to run regardless, so pausing stopped nothing
+			-- and anyone enrolled while the steps were still being written
+			-- received them half-built.
+			SELECT en.id FROM crm_journey_enrollments en
+			JOIN crm_journeys j ON j.id = en.journey_id AND j.status = 'active'
+			WHERE en.status = 'active' AND en.next_run_at <= NOW()
+			ORDER BY en.next_run_at
 			LIMIT $1
-			FOR UPDATE SKIP LOCKED
+			FOR UPDATE OF en SKIP LOCKED
 		) due
 		WHERE e.id = due.id
 		RETURNING e.id, e.journey_id, e.contact_id, e.lead_id, e.subject_email, e.subject_name,
