@@ -83,7 +83,7 @@ func Load() (Config, error) {
 		ProcurementAPIURL:         procurementAPIURL(publicAPI, envOr("PROCUREMENT_API_URL", "")),
 		DMSAPIURL:                 dmsAPIURL(publicAPI, envOr("DMS_API_URL", "")),
 		ContractsAPIURL:           contractsAPIURL(publicAPI, envOr("CONTRACTS_API_URL", "")),
-		AIAPIURL:                  aiAPIURL(publicAPI, envOr("AI_API_URL", "")),
+		AIAPIURL:                  aiAPIURL(env, envOr("AI_API_URL", "")),
 		AIAudience:                envOr("AI_AUDIENCE", "iag.ai-platform"),
 		AutoMigrate:               envOr("AUTO_MIGRATE", "true") != "false",
 		SeedOnEmpty:               seedOnEmpty(env),
@@ -209,11 +209,25 @@ func contractsAPIURL(publicAPI, explicit string) string {
 	return serviceAPIURL(publicAPI, explicit, "http://localhost:8080/api/v1/contract-management", "/api/v1/contract-management")
 }
 
-// aiAPIURL resolves the shared iag-ai-platform base. When neither AI_API_URL nor
-// PUBLIC_API_URL is set it falls back to the service's local dev port. An empty
-// result disables the AI copilot client (it degrades to a deterministic reply).
-func aiAPIURL(publicAPI, explicit string) string {
-	return serviceAPIURL(publicAPI, explicit, "http://localhost:3007", "/api/v1/ai-platform")
+// aiAPIURL resolves the shared iag-ai-platform base URL.
+//
+// It is NOT derived from PUBLIC_API_URL like the other upstreams: the gateway
+// has no /api/v1/ai-platform route, so the derived URL 404'd on every call and
+// the copilot never once reached the model in production. The service is
+// reached directly on Railway's private network instead:
+//
+//	AI_API_URL=http://iag-ai-platform.railway.internal:3007
+//
+// Unset, production gets "" (the copilot reports itself unavailable and the
+// boot log says why) and every other environment the service's local dev port.
+func aiAPIURL(env, explicit string) string {
+	if e := strings.TrimRight(strings.TrimSpace(explicit), "/"); e != "" {
+		return e
+	}
+	if env == "production" || env == "prod" {
+		return ""
+	}
+	return "http://localhost:3007"
 }
 
 func parseDuration(key string, fallback time.Duration) time.Duration {

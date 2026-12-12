@@ -253,6 +253,7 @@ func registerEngagementRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/activities/stream", auth.RequirePerm("activities.read"), api.ActivitiesStream)
 	v1.POST("/exports/views/:page", auth.RequirePerm("exports.create"), api.ExportView)
 	v1.GET("/exports/jobs/:id", auth.RequirePerm("exports.read"), api.GetExportJob)
+	v1.GET("/exports/jobs/:id/download", auth.RequirePerm("exports.read"), api.DownloadExport)
 	v1.GET("/tickets", auth.RequirePerm("tickets.read"), api.ListTickets)
 	v1.POST("/tickets", auth.RequirePerm("tickets.create"), api.CreateTicket)
 	v1.GET("/tickets/:id", auth.RequirePerm("tickets.read"), api.GetTicket)
