@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
 	"log/slog"
@@ -172,55 +171,6 @@ func (h *API) AssignPendingImport(c *gin.Context) {
 	}
 	h.recordAudit(c, "BridgeImportAssigned", fmt.Sprintf("pending import %s → %s", c.Param("id"), in.Owner))
 	c.JSON(http.StatusOK, item)
-}
-
-func (h *API) ExportView(c *gin.Context) {
-	page := c.Param("page")
-	if page == "" {
-		page = "overview"
-	}
-	var in struct {
-		Range  string `json:"range"`
-		Format string `json:"format"`
-	}
-	_ = c.ShouldBindJSON(&in)
-	if in.Range == "" {
-		in.Range = c.Query("range")
-	}
-	if in.Range == "" {
-		in.Range = "week"
-	}
-	if in.Format == "" {
-		in.Format = "csv,pdf"
-	}
-	jobID := "EXP-" + uuid.NewString()[:8]
-	_ = h.Repo.CreateExportJob(c.Request.Context(), jobID, page, in.Range, in.Format)
-	go func() {
-		time.Sleep(2 * time.Second)
-		_ = h.Repo.CompleteExportJob(context.Background(), jobID)
-	}()
-	h.recordAudit(c, "ExportQueued", fmt.Sprintf("page=%s range=%s format=%s job=%s", page, in.Range, in.Format, jobID))
-	c.JSON(http.StatusAccepted, gin.H{
-		"job_id":  jobID,
-		"status":  "queued",
-		"page":    page,
-		"range":   in.Range,
-		"formats": in.Format,
-		"eta_sec": 3,
-	})
-}
-
-func (h *API) GetExportJob(c *gin.Context) {
-	job, err := h.Repo.GetExportJob(c.Request.Context(), c.Param("id"))
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "export job failed")
-		return
-	}
-	c.JSON(http.StatusOK, job)
 }
 
 func (h *API) ActivitiesStream(c *gin.Context) {

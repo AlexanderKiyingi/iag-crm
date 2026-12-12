@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -58,6 +60,41 @@ func New(cfg Config) *Client {
 	}
 }
 
+// StatusError is an HTTP error answer from the AI platform.
+type StatusError struct {
+	Status int
+	Body   string
+}
+
+func (e *StatusError) Error() string {
+	return fmt.Sprintf("ai completions HTTP %d: %s", e.Status, e.Body)
+}
+
+// ErrNotConfigured is returned by Complete when no upstream is configured.
+var ErrNotConfigured = errors.New("ai client not configured")
+
+// UpstreamStatus returns the HTTP status carried by err, or 0 when the call
+// failed before an answer (DNS, timeout, token) or was never made.
+func UpstreamStatus(err error) int {
+	var se *StatusError
+	if errors.As(err, &se) {
+		return se.Status
+	}
+	return 0
+}
+
+// BaseURL is the resolved upstream, with any userinfo removed, for logs.
+func (c *Client) BaseURL() string {
+	if c == nil || c.baseURL == "" {
+		return ""
+	}
+	if u, err := url.Parse(c.baseURL); err == nil {
+		u.User = nil
+		return u.String()
+	}
+	return c.baseURL
+}
+
 // Enabled reports whether an upstream is configured.
 func (c *Client) Enabled() bool {
 	return c != nil && c.baseURL != ""
@@ -67,7 +104,7 @@ func (c *Client) Enabled() bool {
 // The AI platform applies its own default model when none is requested.
 func (c *Client) Complete(ctx context.Context, system, prompt string, maxTokens int) (string, error) {
 	if !c.Enabled() {
-		return "", fmt.Errorf("ai client not configured")
+		return "", ErrNotConfigured
 	}
 	if maxTokens <= 0 {
 		maxTokens = 512
@@ -92,7 +129,11 @@ func (c *Client) Complete(ctx context.Context, system, prompt string, maxTokens 
 	defer resp.Body.Close()
 	raw, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 400 {
-		return "", fmt.Errorf("ai completions %s: %s", resp.Status, strings.TrimSpace(string(raw)))
+		body := strings.TrimSpace(string(raw))
+		if len(body) > 300 {
+			body = body[:300] + "…"
+		}
+		return "", &StatusError{Status: resp.StatusCode, Body: body}
 	}
 	var out struct {
 		Text string `json:"text"`
