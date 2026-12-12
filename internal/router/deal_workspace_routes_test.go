@@ -100,8 +100,10 @@ func TestDealWorkspaceRoutesAreGated(t *testing.T) {
 			t.Errorf("GET %s without deals.read = %d, want 403", p, code)
 		}
 	}
-	// Validation answers before any store call.
-	writer := dwEngine(api, &platformauth.Claims{Email: "w@dw.test", Permissions: []string{"deals.read", "deals.update", "deals.create"}})
+	// Validation answers before any store call. The writer is a sales manager
+	// (unscoped): a scoped rep's PATCH first loads the deal's owner
+	// (ownerMayWrite), which needs a store.
+	writer := dwEngine(api, &platformauth.Claims{Email: "w@dw.test", Groups: []string{"crm-sales-manager"}, Permissions: []string{"deals.read", "deals.update", "deals.create"}})
 	if code, _ := dwDo(t, writer, http.MethodPost, "/v1/deals/00000000-0000-0000-0000-000000000001/lost", map[string]any{"reason": "  "}); code != http.StatusBadRequest {
 		t.Errorf("blank reason = %d, want 400", code)
 	}

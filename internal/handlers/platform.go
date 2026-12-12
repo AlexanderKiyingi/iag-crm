@@ -222,3 +222,21 @@ func (h *API) Sync(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, res)
 }
+
+// ownerMayWrite applies enforceOwner to a write addressed by :id, so a scoped
+// sales rep cannot update or delete another rep's record by guessing its id.
+// Unknown ids pass through: the write itself then answers 404.
+func (h *API) ownerMayWrite(c *gin.Context, table string) bool {
+	if viewerScope(c) == "" {
+		return true
+	}
+	owner, found, err := h.Repo.RecordOwner(c.Request.Context(), table, c.Param("id"))
+	if err != nil {
+		apierr.JSONStatus(c, http.StatusInternalServerError, "ownership check failed")
+		return false
+	}
+	if !found {
+		return true
+	}
+	return enforceOwner(c, owner)
+}

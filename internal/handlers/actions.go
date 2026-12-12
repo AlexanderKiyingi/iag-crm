@@ -22,6 +22,9 @@ import (
 )
 
 func (h *API) MarkDealWon(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_deals") {
+		return
+	}
 	// In a transaction so the stage change and the commission accrual written
 	// by store.afterDealWrite commit together.
 	var item models.Deal
@@ -140,6 +143,9 @@ func (h *API) SignQuote(c *gin.Context) {
 }
 
 func (h *API) DeleteContact(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_contacts") {
+		return
+	}
 	if err := h.Repo.DeleteContact(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
