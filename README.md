@@ -47,8 +47,8 @@ const boot = await crmApi.bootstrap(accessToken);
 | Sales | `/deals`, `/deals/:id/won`, `/deals/forecast`, `/quotes`, `/quotes/:id/send`, `/quotes/:id/sign`, `/activities`, `/activities/stream` |
 | Marketing OS | `/marketing/hub`, `/segments`, `/journeys`, `/personas`, `/events`, `/content/assets`, `/email/sends`, `/social/posts`, `/seo/keywords`, `/marketing/budget`, `/mqls`, `/brand-kit`, `/campaigns`, `/marketing/demand-gen` |
 | Engagement | `/tickets`, `/loyalty/*`, `/loyalty/tier-rules` |
-| DMS bridge | `/bridge/*`, `/bridge/pending-imports/:id/assign`, `/outlets`, `/outlets/:id/360`, `/export-customers`, `POST /exports/views/:page` |
-| Intelligence | `/insights/summary`, `/insights/signals`, `/ai/*`, `POST /seo/audit` |
+| DMS bridge | `/bridge/*`, `/bridge/pending-imports/:id/assign`, `/outlets`, `/outlets/:id/360`, `/export-customers`, `POST /exports/views/:page`, `/exports/jobs/:id`, `/exports/jobs/:id/download` |
+| Intelligence | `/insights/summary`, `/insights/signals` (computed from deals/activities/tickets/quotes), `/ai/suggestions[?deal_id=]` (rule-based deal diagnostics), `POST /ai/copilot/chat`, `POST /seo/audit` |
 
 Cross-entity dropdowns in modals map to `GET /v1/lookups/{accounts|contacts|deals|segments|campaigns|journeys|personas|events|outlets|contentLib}`.
 
@@ -79,6 +79,7 @@ Compose (`deploy/docker-compose.yml`) uses the same Dockerfile. Gateway waits fo
 - `ENVIRONMENT=production` (enables strict RBAC — tokens must carry `permissions`)
 - `SEED_ON_EMPTY=false`, `SERVICE_CLIENT_SECRET` (min 16 chars)
 - `CONSUMER_ENABLED=true`, `EVENT_BUS_ENABLED=true`, upstream URLs (`FINANCE_API_URL`, `DMS_API_URL`, …)
+- `AI_API_URL=http://iag-ai-platform.railway.internal:3007` for the copilot. It is not derived from `PUBLIC_API_URL` (the gateway has no ai-platform route); unset in production, the copilot answers `source: "unavailable"` and boot logs a warning. The resolved URL is logged at boot.
 - `JOURNEY_RUNNER_INTERVAL=30s` for journey step execution
 - `GOOGLE_OAUTH_*` / `MICROSOFT_OAUTH_*` for email + calendar sync
 - Explicit `ALLOWED_ORIGINS` (not `*`)

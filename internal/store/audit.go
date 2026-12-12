@@ -182,40 +182,6 @@ func (r *Repository) ListAPIAuditLogs(ctx context.Context, limit int) ([]map[str
 	return items, total, err
 }
 
-func (r *Repository) ListBuyingSignals(ctx context.Context, limit int) ([]map[string]any, error) {
-	if limit <= 0 || limit > 100 {
-		limit = 20
-	}
-	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, account_id, account_name, signal_type, strength, action_hint, observed_at
-		FROM crm_buying_signals ORDER BY observed_at DESC LIMIT $1
-	`, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []map[string]any{}
-	for rows.Next() {
-		var id, acctName, sigType, strength, action string
-		// account_id is nullable (ON DELETE SET NULL); scanning NULL into a plain
-		// string errors, which surfaced as a 500 on GET /insights/signals.
-		var acctID *string
-		var at time.Time
-		if err := rows.Scan(&id, &acctID, &acctName, &sigType, &strength, &action, &at); err != nil {
-			return nil, err
-		}
-		accountID := ""
-		if acctID != nil {
-			accountID = *acctID
-		}
-		out = append(out, map[string]any{
-			"id": id, "account_id": accountID, "account": acctName,
-			"signal": sigType, "strength": strength, "action": action, "observed_at": at,
-		})
-	}
-	return out, rows.Err()
-}
-
 func (r *Repository) GetLoyaltyTierRules(ctx context.Context) (map[string]any, error) {
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, name, bronze_min_orders, bronze_min_revenue, silver_min_orders, silver_min_revenue,

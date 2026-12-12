@@ -335,10 +335,18 @@ func (h *API) CreateDeal(c *gin.Context) {
 	stampOwner(c, &in.Owner)
 	if !requireVocab(c, "stage", in.Stage, models.DealStages) ||
 		!requireRange(c, "probability", in.Probability, 0, 100) ||
-		!requireCurrency(c, &in.Currency) {
+		!requireCurrency(c, &in.Currency) ||
+		!validateDealCreateWorkspace(c, &in) {
 		return
 	}
-	item, err := h.Repo.CreateDeal(c.Request.Context(), in)
+	// In a transaction so a deal created already won and its commission
+	// accrual commit together (store.afterDealWrite).
+	var item models.Deal
+	err := h.Repo.WithinTx(c.Request.Context(), func(ctx context.Context) error {
+		var e error
+		item, e = h.Repo.CreateDeal(ctx, in)
+		return e
+	})
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create deal failed")
 		return
@@ -356,7 +364,8 @@ func (h *API) PatchDeal(c *gin.Context) {
 	if !guardOwnerPatch(c, patch) ||
 		!patchVocab(c, patch, "stage", models.DealStages) ||
 		!patchRange(c, patch, "probability", 0, 100) ||
-		!patchCurrency(c, patch) {
+		!patchCurrency(c, patch) ||
+		!validateDealPatchWorkspace(c, patch) {
 		return
 	}
 	var item models.Deal
