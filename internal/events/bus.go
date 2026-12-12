@@ -29,6 +29,10 @@ const (
 	TypeQuoteSigned      = "crm.quote.signed"
 	TypeAccountCreated   = "crm.account.created"
 	TypeContactCreated   = "crm.contact.created"
+	// TypeAccountMerged / TypeContactMerged announce that merged_ids no longer
+	// exist and every reference now points at survivor_id.
+	TypeAccountMerged = "crm.account.merged"
+	TypeContactMerged = "crm.contact.merged"
 	TypeCampaignLaunched = "crm.campaign.launched"
 	TypeJourneyEnrolled  = "crm.journey.enrolled"
 	TypeJourneyCompleted = "crm.journey.completed"
