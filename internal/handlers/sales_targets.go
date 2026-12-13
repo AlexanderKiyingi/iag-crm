@@ -51,6 +51,7 @@ func (h *API) CreateSalesTarget(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create sales target failed")
 		return
 	}
+	h.recordAudit(c, "SalesTargetCreated", store.AuditDetail("sales_target", item.ID, "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -69,6 +70,7 @@ func (h *API) PatchSalesTarget(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update sales target failed")
 		return
 	}
+	h.recordAudit(c, "SalesTargetUpdated", store.AuditDetail("sales_target", item.ID, "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -81,5 +83,6 @@ func (h *API) DeleteSalesTarget(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "delete sales target failed")
 		return
 	}
+	h.recordAudit(c, "SalesTargetDeleted", store.AuditDetail("sales_target", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }

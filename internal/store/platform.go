@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -148,6 +149,9 @@ func (r *Repository) DeleteCampaign(ctx context.Context, id string) error {
 }
 
 func (r *Repository) PatchActivity(ctx context.Context, id string, patch map[string]any) (models.Activity, error) {
+	if !isUUID(id) {
+		return models.Activity{}, pgx.ErrNoRows
+	}
 	sets := []string{}
 	args := []any{id}
 	i := 2
@@ -156,22 +160,47 @@ func (r *Repository) PatchActivity(ctx context.Context, id string, patch map[str
 		// status was not a column at all, so a follow-up could never be marked
 		// Done — it stayed Planned for ever no matter what the operator clicked.
 		{"status", "status"},
+		// outlet_ref was create-only.
+		{"outlet_ref", "outlet_ref"},
 	} {
-		if v, ok := patch[field.key]; ok {
-			sets = append(sets, fmt.Sprintf("%s = $%d", field.col, i))
-			args = append(args, v)
-			i++
+		v, ok := patch[field.key]
+		if !ok {
+			continue
 		}
+		// These are text columns, all NOT NULL but outlet_ref: a JSON null
+		// clears to "" rather than failing the update, a number is refused,
+		// and subject stays required as it is on create.
+		s, isStr := v.(string)
+		if v != nil && !isStr {
+			return models.Activity{}, fmt.Errorf("%w: %s must be a string", ErrInvalidInput, field.key)
+		}
+		if field.key == "subject" && strings.TrimSpace(s) == "" {
+			return models.Activity{}, fmt.Errorf("%w: subject is required", ErrInvalidInput)
+		}
+		sets = append(sets, fmt.Sprintf("%s = $%d", field.col, i))
+		if field.key == "outlet_ref" {
+			args = append(args, nullStr(s))
+		} else {
+			args = append(args, s)
+		}
+		i++
 	}
-	for _, field := range []struct{ key, col string }{
-		// occurred_at was create-only; due_at did not exist.
-		{"occurred_at", "occurred_at"}, {"due_at", "due_at"},
-	} {
-		if v, ok := patch[field.key]; ok {
-			sets = append(sets, fmt.Sprintf("%s = $%d", field.col, i))
-			args = append(args, parsePatchTime(v))
-			i++
+	if v, ok := patch["occurred_at"]; ok {
+		// occurred_at is NOT NULL: a blank or unreadable value cannot clear it,
+		// it used to reach the column as NULL and fail the update with a 500.
+		t := parsePatchTime(v)
+		if t == nil {
+			return models.Activity{}, fmt.Errorf("%w: occurred_at must be a date or date-time", ErrInvalidInput)
 		}
+		sets = append(sets, fmt.Sprintf("occurred_at = $%d", i))
+		args = append(args, t)
+		i++
+	}
+	if v, ok := patch["due_at"]; ok {
+		// due_at was missing from the original schema; blank clears it.
+		sets = append(sets, fmt.Sprintf("due_at = $%d", i))
+		args = append(args, parsePatchTime(v))
+		i++
 	}
 	if attrs, ok := patchAttrs(patch); ok {
 		sets = append(sets, attrs.SetExpr(i))
@@ -183,7 +212,29 @@ func (r *Repository) PatchActivity(ctx context.Context, id string, patch map[str
 	// so re-pointing a follow-up at a different customer returned 200 and changed
 	// nothing. Both move together, for the reason PatchDeal spells out — a name
 	// and an account_id that disagree read as correct and join as wrong.
-	if v, ok := patch["account"].(string); ok {
+	// account_id is accepted too, as on create; it wins over a name, and the
+	// name is read from the account when the body does not carry one.
+	if accountID, ok := patch["account_id"].(string); ok && strings.TrimSpace(accountID) != "" {
+		accountID = strings.TrimSpace(accountID)
+		name, _ := patch["account"].(string)
+		if !isUUID(accountID) {
+			return models.Activity{}, fmt.Errorf("%w: unknown account_id", ErrInvalidInput)
+		}
+		var stored string
+		err := r.db(ctx).QueryRow(ctx, `SELECT name FROM crm_accounts WHERE id = $1`, accountID).Scan(&stored)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return models.Activity{}, fmt.Errorf("%w: unknown account_id", ErrInvalidInput)
+		}
+		if err != nil {
+			return models.Activity{}, err
+		}
+		if strings.TrimSpace(name) == "" {
+			name = stored
+		}
+		sets = append(sets, fmt.Sprintf("account_name = $%d", i), fmt.Sprintf("account_id = $%d", i+1))
+		args = append(args, name, accountID)
+		i += 2
+	} else if v, ok := patch["account"].(string); ok {
 		accountID, err := r.resolveAccountID(ctx, v)
 		if err != nil {
 			return models.Activity{}, err
@@ -194,6 +245,11 @@ func (r *Repository) PatchActivity(ctx context.Context, id string, patch map[str
 		sets = append(sets, fmt.Sprintf("account_id = $%d", i))
 		args = append(args, nullStr(accountID))
 		i++
+	} else if _, ok := patch["account_id"]; ok {
+		// account_id "" or null with no name: detach the customer.
+		sets = append(sets, fmt.Sprintf("account_name = $%d", i), fmt.Sprintf("account_id = $%d", i+1))
+		args = append(args, "", nil)
+		i += 2
 	}
 	var err error
 	if i, err = r.patchLinks(ctx, patch, &sets, &args, i); err != nil {
