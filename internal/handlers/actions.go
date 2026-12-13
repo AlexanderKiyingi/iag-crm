@@ -68,10 +68,16 @@ func (h *API) finalizeDealWon(c *gin.Context, item models.Deal) models.Deal {
 }
 
 func (h *API) SendQuote(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_quotes") {
+		return
+	}
+	if h.quoteSendBlocked(c, c.Param("id")) {
+		return
+	}
 	var item models.Quote
 	if err := h.Repo.WithinTx(c.Request.Context(), func(ctx context.Context) error {
 		var e error
-		item, e = h.Repo.PatchQuote(ctx, c.Param("id"), map[string]any{"status": "sent"})
+		item, e = h.Repo.SetQuoteStatus(ctx, c.Param("id"), models.QuoteStatusSent)
 		if e != nil {
 			return e
 		}
@@ -94,7 +100,10 @@ func (h *API) SendQuote(c *gin.Context) {
 }
 
 func (h *API) SignQuote(c *gin.Context) {
-	item, err := h.Repo.PatchQuote(c.Request.Context(), c.Param("id"), map[string]any{"status": "signed"})
+	if !h.ownerMayWrite(c, "crm_quotes") {
+		return
+	}
+	item, err := h.Repo.SetQuoteStatus(c.Request.Context(), c.Param("id"), models.QuoteStatusSigned)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
