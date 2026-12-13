@@ -232,7 +232,27 @@ func (r *Repository) BumpLeadScore(ctx context.Context, leadID string, delta int
 
 func (r *Repository) ConvertLead(ctx context.Context, leadID string, dealIn DealInput) (models.Deal, error) {
 	var deal models.Deal
+	if !isUUID(leadID) {
+		return deal, pgx.ErrNoRows
+	}
 	err := r.WithinTx(ctx, func(ctx context.Context) error {
+		// Lock the lead before reading it: two concurrent converts would
+		// otherwise both see it unconverted and each create a deal. The second
+		// waits here, then finds status 'converted' and stops.
+		var status string
+		var convertedDealID *string
+		if err := r.db(ctx).QueryRow(ctx,
+			`SELECT status, converted_deal_id::text FROM crm_leads WHERE id = $1 FOR UPDATE`, leadID).
+			Scan(&status, &convertedDealID); err != nil {
+			return err
+		}
+		if strings.EqualFold(strings.TrimSpace(status), models.LeadStatusConverted) {
+			e := &LeadConvertedError{}
+			if convertedDealID != nil {
+				e.DealID = *convertedDealID
+			}
+			return e
+		}
 		lead, err := r.GetLead(ctx, leadID)
 		if err != nil {
 			return err

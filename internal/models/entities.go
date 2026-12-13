@@ -128,7 +128,7 @@ type Deal struct {
 	DmsLinked     bool       `json:"dms_linked"`
 	CloseDate     *time.Time `json:"close_date,omitempty"`
 	Notes         string     `json:"notes,omitempty"`
-	FinanceARRef  string     `json:"finance_ar_ref,omitempty"`
+	FinanceARRef  string     `json:"finance_ar_ref"` // always sent; "" until a receivable is booked
 	AgeDays       int        `json:"age_days,omitempty"`
 	// Workspace fields (db/migrations/0023_deal_fields_history.sql). Always
 	// serialised, null when unset, so the client can tell "empty" from "absent".

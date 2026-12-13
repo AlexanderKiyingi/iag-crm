@@ -141,11 +141,7 @@ func (h *API) SignQuote(c *gin.Context) {
 
 func (h *API) DeleteContact(c *gin.Context) {
 	if err := h.Repo.DeleteContact(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete contact failed")
+		deleteFailed(c, err, "delete contact failed")
 		return
 	}
 	h.recordAudit(c, "ContactDeleted", store.AuditDetail("contact", c.Param("id"), "deleted"))

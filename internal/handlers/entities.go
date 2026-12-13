@@ -94,7 +94,7 @@ func (h *API) PatchAccount(c *gin.Context) {
 
 func (h *API) DeleteAccount(c *gin.Context) {
 	if err := h.Repo.DeleteAccount(c.Request.Context(), c.Param("id")); err != nil {
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete account failed")
+		deleteFailed(c, err, "delete account failed")
 		return
 	}
 	h.recordAudit(c, "AccountDeleted", store.AuditDetail("account", c.Param("id"), "deleted"))
@@ -292,6 +292,11 @@ func (h *API) ConvertLead(c *gin.Context) {
 	}); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
+			return
+		}
+		var converted *store.LeadConvertedError
+		if errors.As(err, &converted) {
+			apierr.JSONWith(c, http.StatusConflict, converted.Error(), gin.H{"deal_id": converted.DealID})
 			return
 		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "convert lead failed")
@@ -751,61 +756,46 @@ func (h *API) PatchCampaign(c *gin.Context) {
 
 func (h *API) DeleteDeal(c *gin.Context) {
 	if err := h.Repo.DeleteDeal(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete deal failed")
+		deleteFailed(c, err, "delete deal failed")
 		return
 	}
+	h.recordAudit(c, "DealDeleted", store.AuditDetail("deal", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
 func (h *API) DeleteLead(c *gin.Context) {
 	if err := h.Repo.DeleteLead(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete lead failed")
+		deleteFailed(c, err, "delete lead failed")
 		return
 	}
+	h.recordAudit(c, "LeadDeleted", store.AuditDetail("lead", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
 func (h *API) DeleteQuote(c *gin.Context) {
 	if err := h.Repo.DeleteQuote(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete quote failed")
+		deleteFailed(c, err, "delete quote failed")
 		return
 	}
+	h.recordAudit(c, "QuoteDeleted", store.AuditDetail("quote", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
 func (h *API) DeleteTicket(c *gin.Context) {
 	if err := h.Repo.DeleteTicket(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete ticket failed")
+		deleteFailed(c, err, "delete ticket failed")
 		return
 	}
+	h.recordAudit(c, "TicketDeleted", store.AuditDetail("ticket", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
 func (h *API) DeleteCampaign(c *gin.Context) {
 	if err := h.Repo.DeleteCampaign(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete campaign failed")
+		deleteFailed(c, err, "delete campaign failed")
 		return
 	}
+	h.recordAudit(c, "CampaignDeleted", store.AuditDetail("campaign", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -824,6 +814,10 @@ func (h *API) PatchActivity(c *gin.Context) {
 			notFound(c)
 			return
 		}
+		if errors.Is(err, store.ErrInvalidInput) {
+			badRequest(c, err.Error())
+			return
+		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update activity failed")
 		return
 	}
@@ -833,12 +827,9 @@ func (h *API) PatchActivity(c *gin.Context) {
 
 func (h *API) DeleteActivity(c *gin.Context) {
 	if err := h.Repo.DeleteActivity(c.Request.Context(), c.Param("id")); err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			notFound(c)
-			return
-		}
-		apierr.JSONStatus(c, http.StatusInternalServerError, "delete activity failed")
+		deleteFailed(c, err, "delete activity failed")
 		return
 	}
+	h.recordAudit(c, "ActivityDeleted", store.AuditDetail("activity", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
 }
