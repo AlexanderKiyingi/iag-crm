@@ -3,8 +3,10 @@ package handlers
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
@@ -17,6 +19,7 @@ import (
 	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/middleware"
 	"github.com/iag/crm/backend/internal/models"
+	"github.com/iag/crm/backend/internal/seoaudit"
 )
 
 func (h *API) permissionContext(c *gin.Context) models.PermissionContext {
@@ -233,23 +236,91 @@ func (h *API) PutLoyaltyTierRules(c *gin.Context) {
 	c.JSON(http.StatusOK, rules)
 }
 
+// seoAuditor fetches user-supplied URLs behind the SSRF guard in
+// internal/seoaudit. seoAuditSlots caps concurrent audits so the endpoint
+// cannot be used to fan out outbound requests.
+var (
+	seoAuditor    = seoaudit.New()
+	seoAuditSlots = make(chan struct{}, 4)
+)
+
+// seoAuditBudget bounds a whole audit: page fetch plus robots.txt and
+// sitemap.xml, each with its own shorter timeout.
+const seoAuditBudget = 30 * time.Second
+
+// PostSEOAudit starts a single-page on-page audit of `url` and returns a job
+// id to poll at GET /seo/audit/:id. `keyword` (or `keyword_id`, a
+// crm_seo_keywords row whose landing page is used when `url` is blank) adds a
+// check that the term appears in the title, h1 and meta description.
 func (h *API) PostSEOAudit(c *gin.Context) {
 	var in struct {
-		URL string `json:"url"`
+		URL       string `json:"url"`
+		Keyword   string `json:"keyword"`
+		KeywordID string `json:"keyword_id"`
 	}
-	_ = c.ShouldBindJSON(&in)
-	if in.URL == "" {
-		in.URL = "https://iag.example.com"
+	if err := c.ShouldBindJSON(&in); err != nil {
+		badRequest(c, "invalid body")
+		return
 	}
-	jobID := "SEO-" + uuid.NewString()[:8]
-	_ = h.Repo.CreateSEOAuditJob(c.Request.Context(), jobID, in.URL)
+	in.URL = strings.TrimSpace(in.URL)
+	in.Keyword = strings.TrimSpace(in.Keyword)
+	if id := strings.TrimSpace(in.KeywordID); id != "" {
+		term, landing, err := h.Repo.SEOKeywordTarget(c.Request.Context(), id)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				badRequest(c, "keyword_id not found")
+				return
+			}
+			apierr.JSONStatus(c, http.StatusInternalServerError, "could not load keyword")
+			return
+		}
+		if in.Keyword == "" {
+			in.Keyword = term
+		}
+		if in.URL == "" {
+			in.URL = strings.TrimSpace(landing)
+		}
+	}
+	target, err := seoAuditor.ParseTarget(in.URL)
+	if err != nil {
+		badRequest(c, err.Error())
+		return
+	}
+	select {
+	case seoAuditSlots <- struct{}{}:
+	default:
+		apierr.JSONStatus(c, http.StatusTooManyRequests, "too many audits running; try again shortly")
+		return
+	}
+	jobID := uuid.NewString()
+	url := target.String()
+	if err := h.Repo.CreateSEOAuditJob(c.Request.Context(), jobID, url, in.Keyword); err != nil {
+		<-seoAuditSlots
+		apierr.JSONStatus(c, http.StatusInternalServerError, "could not start audit")
+		return
+	}
+	keyword := in.Keyword
 	go func() {
-		time.Sleep(2 * time.Second)
-		_ = h.Repo.CompleteSEOAuditJob(context.Background(), jobID, 82, []map[string]any{
-			{"type": "meta", "message": "Title length OK"},
-			{"type": "performance", "message": "LCP under 2.5s"},
-		})
+		defer func() { <-seoAuditSlots }()
+		ctx, cancel := context.WithTimeout(context.Background(), seoAuditBudget)
+		defer cancel()
+		defer func() {
+			if p := recover(); p != nil {
+				slog.Error("seo audit panic", "job", jobID, "panic", p)
+				_ = h.Repo.FailSEOAuditJob(ctx, jobID, "the audit failed unexpectedly")
+			}
+		}()
+		rep, err := seoAuditor.Run(ctx, url, keyword)
+		if err != nil {
+			if ferr := h.Repo.FailSEOAuditJob(ctx, jobID, err.Error()); ferr != nil {
+				slog.Error("seo audit: record failure", "job", jobID, "err", ferr)
+			}
+			return
+		}
+		if cerr := h.Repo.CompleteSEOAuditJob(ctx, jobID, rep.Score, rep.Findings, rep); cerr != nil {
+			slog.Error("seo audit: record result", "job", jobID, "err", cerr)
+		}
 	}()
-	h.recordAudit(c, "SEOAudit", "Triggered SEO audit for "+in.URL)
-	c.JSON(http.StatusAccepted, gin.H{"job_id": jobID, "status": "running", "url": in.URL, "eta_seconds": 3})
+	h.recordAudit(c, "SEOAudit", "Triggered SEO audit for "+url)
+	c.JSON(http.StatusAccepted, gin.H{"job_id": jobID, "status": "running", "url": url, "keyword": in.Keyword})
 }
