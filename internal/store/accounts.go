@@ -388,13 +388,15 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 	// already read this way; these four were not.
 	var dmsRef, email, phone, address *string
 	var lat, lng *float64
+	var attrs []byte
 	err := row.Scan(
 		&a.ID, &code, &a.Name, &a.Type, &a.Country, &a.Segment, &a.Owner,
 		&a.Value, &amount, &currency, &creditLimit, &a.Health, &a.Status, &a.Bridged,
 		&dmsRef, &email, &phone, &address, &lat, &lng,
-		&billingOrg, &billingID, &financeRef,
+		&billingOrg, &billingID, &financeRef, &attrs,
 		&a.LastTouchAt, &a.CreatedAt, &a.UpdatedAt,
 	)
+	a.Attrs = decodeAttrs(attrs)
 	if code != nil {
 		a.Code = *code
 	}
@@ -483,7 +485,7 @@ func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.
 		SELECT id, code, name, account_type, country, segment, owner, value_display,
 		       value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
 		       dms_ref, email, phone, address, latitude, longitude,
-		       billing_org_id, billing_identity_id, finance_customer_ref,
+		       billing_org_id, billing_identity_id, finance_customer_ref, attrs,
 		       last_touch_at, created_at, updated_at
 		FROM crm_accounts
 		WHERE `+whereSQL+`
@@ -510,7 +512,7 @@ func (r *Repository) GetAccount(ctx context.Context, id string) (models.Account,
 		SELECT id, code, name, account_type, country, segment, owner, value_display,
 		       value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
 		       dms_ref, email, phone, address, latitude, longitude,
-		       billing_org_id, billing_identity_id, finance_customer_ref,
+		       billing_org_id, billing_identity_id, finance_customer_ref, attrs,
 		       last_touch_at, created_at, updated_at
 		FROM crm_accounts WHERE id = $1
 	`, id)
@@ -540,6 +542,8 @@ type AccountInput struct {
 	Amount             float64  `json:"amount"`
 	Currency           string   `json:"currency"`
 	CreditLimit        float64  `json:"credit_limit"`
+	// Attrs carries custom field values. See db/migrations/0026_sales_setup.sql.
+	Attrs map[string]any `json:"attrs"`
 }
 
 func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models.Account, error) {
@@ -564,13 +568,14 @@ func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models
 			id, code, name, account_type, country, segment, owner, value_display,
 			value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
 			dms_ref, email, phone, address, latitude, longitude,
-			billing_org_id, billing_identity_id, finance_customer_ref,
+			billing_org_id, billing_identity_id, finance_customer_ref, attrs,
 			last_touch_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$24,$24)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$25,$24,$24,$24)
 	`, id, code, in.Name, in.Type, in.Country, in.Segment, in.Owner, in.Value,
 		nullFloat(in.Amount), nullStr(in.Currency), in.CreditLimit, in.Health, in.Status, in.Bridged,
 		nullStr(in.DmsRef), in.Email, in.Phone, in.Address, in.Latitude, in.Longitude,
-		nullStr(in.BillingOrgID), nullStr(in.BillingIdentityID), nullStr(in.FinanceCustomerRef), now)
+		nullStr(in.BillingOrgID), nullStr(in.BillingIdentityID), nullStr(in.FinanceCustomerRef), now,
+		encodeAttrs(in.Attrs))
 	if err != nil {
 		return models.Account{}, err
 	}
@@ -652,6 +657,11 @@ func (r *Repository) PatchAccount(ctx context.Context, id string, patch map[stri
 	}
 	if _, ok := patch["longitude"]; ok {
 		add("longitude", floatPtrFromPatch(patch["longitude"]))
+	}
+	if attrs, ok := patchAttrs(patch); ok {
+		sets = append(sets, attrs.SetExpr(i))
+		args = append(args, attrs.Arg())
+		i++
 	}
 	if len(sets) == 1 {
 		return r.GetAccount(ctx, id)

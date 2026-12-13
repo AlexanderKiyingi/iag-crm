@@ -568,6 +568,17 @@ func (r *Repository) MergeAccounts(ctx context.Context, in MergeInput) (MergeRes
 				res.Filled = append(res.Filled, f.col)
 			}
 		}
+		// attrs (custom field values): keys the survivor lacks come from the
+		// duplicates, earlier from_ids first; the survivor's own keys win.
+		for _, id := range from {
+			if _, err := r.db(ctx).Exec(ctx, `
+				UPDATE crm_accounts s SET attrs = d.attrs || s.attrs
+				FROM crm_accounts d
+				WHERE s.id = $1 AND d.id = $2
+				  AND jsonb_typeof(d.attrs) = 'object' AND jsonb_typeof(s.attrs) = 'object'`, survivor, id); err != nil {
+				return fmt.Errorf("merge attrs: %w", err)
+			}
+		}
 		if _, err := r.db(ctx).Exec(ctx, `
 			UPDATE crm_accounts SET dms_bridged = TRUE
 			WHERE id = $1 AND NOT dms_bridged

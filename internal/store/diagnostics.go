@@ -75,6 +75,9 @@ type DealFacts struct {
 	Owner       string
 	Stage       string
 	Probability int
+	// StageDefault is the stage's configured default probability
+	// (Settings → Sales setup); nil uses the built-in default.
+	StageDefault *int
 	Amount      float64
 	Currency    string
 	CloseDate   *time.Time
@@ -217,6 +220,9 @@ func Diagnose(f DealFacts, now time.Time) []Finding {
 
 	// Probability against stage.
 	if def, ok := stageProbability(f.Stage); ok {
+		if f.StageDefault != nil {
+			def = *f.StageDefault
+		}
 		if gap := f.Probability - def; gap >= ProbabilityGapPoints || -gap >= ProbabilityGapPoints {
 			dir := "high"
 			if gap < 0 {
@@ -349,8 +355,16 @@ func (r *Repository) DealDiagnostics(ctx context.Context, scope, dealID string, 
 	if err != nil {
 		return nil, 0, err
 	}
+	settings, err := r.stageSettingMap(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
 	var all []Finding
 	for _, f := range facts {
+		if st, ok := settings[f.Stage]; ok && st.Open {
+			def := st.Probability
+			f.StageDefault = &def
+		}
 		all = append(all, Diagnose(f, now)...)
 	}
 	SortFindings(all)
