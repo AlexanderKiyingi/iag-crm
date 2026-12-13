@@ -74,6 +74,9 @@ func (h *API) CreateAccount(c *gin.Context) {
 }
 
 func (h *API) PatchAccount(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_accounts") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -93,6 +96,9 @@ func (h *API) PatchAccount(c *gin.Context) {
 }
 
 func (h *API) DeleteAccount(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_accounts") {
+		return
+	}
 	if err := h.Repo.DeleteAccount(c.Request.Context(), c.Param("id")); err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "delete account failed")
 		return
@@ -171,6 +177,9 @@ func (h *API) CreateContact(c *gin.Context) {
 }
 
 func (h *API) PatchContact(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_contacts") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -249,6 +258,9 @@ func (h *API) CreateLead(c *gin.Context) {
 }
 
 func (h *API) PatchLead(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_leads") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -274,6 +286,9 @@ func (h *API) PatchLead(c *gin.Context) {
 }
 
 func (h *API) ConvertLead(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_leads") {
+		return
+	}
 	var in store.DealInput
 	_ = bindJSONCoerced(c, &in)
 	var item models.Deal
@@ -356,6 +371,9 @@ func (h *API) CreateDeal(c *gin.Context) {
 }
 
 func (h *API) PatchDeal(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_deals") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -399,6 +417,9 @@ func (h *API) PatchDeal(c *gin.Context) {
 }
 
 func (h *API) SetDealStage(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_deals") {
+		return
+	}
 	var in struct {
 		Stage string `json:"stage"`
 	}
@@ -493,6 +514,9 @@ func (h *API) GetQuote(c *gin.Context) {
 }
 
 func (h *API) PatchQuote(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_quotes") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -621,6 +645,9 @@ func (h *API) CreateTicket(c *gin.Context) {
 }
 
 func (h *API) PatchTicket(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_tickets") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -704,6 +731,9 @@ func (h *API) GetCampaign(c *gin.Context) {
 }
 
 func (h *API) PatchCampaign(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_campaigns") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -750,6 +780,9 @@ func (h *API) PatchCampaign(c *gin.Context) {
 }
 
 func (h *API) DeleteDeal(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_deals") {
+		return
+	}
 	if err := h.Repo.DeleteDeal(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
@@ -762,6 +795,9 @@ func (h *API) DeleteDeal(c *gin.Context) {
 }
 
 func (h *API) DeleteLead(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_leads") {
+		return
+	}
 	if err := h.Repo.DeleteLead(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
@@ -774,6 +810,9 @@ func (h *API) DeleteLead(c *gin.Context) {
 }
 
 func (h *API) DeleteQuote(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_quotes") {
+		return
+	}
 	if err := h.Repo.DeleteQuote(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
@@ -786,6 +825,9 @@ func (h *API) DeleteQuote(c *gin.Context) {
 }
 
 func (h *API) DeleteTicket(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_tickets") {
+		return
+	}
 	if err := h.Repo.DeleteTicket(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
@@ -798,6 +840,9 @@ func (h *API) DeleteTicket(c *gin.Context) {
 }
 
 func (h *API) DeleteCampaign(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_campaigns") {
+		return
+	}
 	if err := h.Repo.DeleteCampaign(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
@@ -810,6 +855,9 @@ func (h *API) DeleteCampaign(c *gin.Context) {
 }
 
 func (h *API) PatchActivity(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_activities") {
+		return
+	}
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
@@ -832,6 +880,9 @@ func (h *API) PatchActivity(c *gin.Context) {
 }
 
 func (h *API) DeleteActivity(c *gin.Context) {
+	if !h.ownerMayWrite(c, "crm_activities") {
+		return
+	}
 	if err := h.Repo.DeleteActivity(c.Request.Context(), c.Param("id")); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
