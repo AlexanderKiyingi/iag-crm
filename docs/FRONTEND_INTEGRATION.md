@@ -228,6 +228,22 @@ OAuth callbacks (browser redirect from Google/Microsoft):
 | POST | `/deals/:id/won` | `deals.update` |
 | POST | `/quotes/:id/send` | `quotes.update` |
 | POST | `/quotes/:id/sign` | `quotes.update` |
+| GET | `/accounts/duplicates` | `accounts.read` |
+| POST | `/accounts/:id/merge` | `accounts.update` + `accounts.delete` |
+| GET | `/contacts/duplicates` | `contacts.read` |
+| POST | `/contacts/:id/merge` | `contacts.update` + `contacts.delete` |
+
+**Duplicates and merge:** `GET …/duplicates` returns `{data: [{key, reasons,
+members, suggested_survivor_id}], meta: {total}}`; `reasons` ⊆
+`name|email|phone`; each member carries `references` (rows that would move).
+Customer names compare lowercased with punctuation and trailing legal suffixes
+(ltd, limited, co, inc, (u), …) dropped; contacts match on name only within the
+same customer. Phones compare on their trailing nine digits. `POST
+…/:id/merge {"from_ids": [...]}` keeps `:id`, repoints every reference (and
+`account_name`), fills the survivor's blank fields from the duplicates (in
+`from_ids` order), deletes the duplicates and writes an audit entry, all in
+one transaction; it returns `{survivor_id, merged_ids, moved, filled}`.
+Self-merge or a bad body → 400; an unknown or out-of-scope id → 404.
 
 **Sales rep scoping:** when role is `sales_rep`, list endpoints auto-filter
 by `claims.Email` as owner.
