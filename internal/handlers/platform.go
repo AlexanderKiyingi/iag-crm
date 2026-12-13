@@ -142,7 +142,7 @@ func (h *API) Ready(c *gin.Context) {
 }
 
 func (h *API) Notifications(c *gin.Context) {
-	items, err := h.Repo.LiveNotifications(c.Request.Context(), 9)
+	items, err := h.Repo.LiveNotifications(c.Request.Context(), 9, viewerScope(c))
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "notifications failed")
 		return
@@ -156,7 +156,7 @@ func (h *API) Search(c *gin.Context) {
 		badRequest(c, "q is required")
 		return
 	}
-	items, err := h.Repo.GlobalSearch(c.Request.Context(), q, 25)
+	items, err := h.Repo.GlobalSearch(c.Request.Context(), q, 25, viewerScope(c))
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "search failed")
 		return
@@ -171,7 +171,9 @@ func (h *API) Overview(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "overview failed")
 		return
 	}
-	summary, err := h.Repo.PipelineSummary(c.Request.Context())
+	// metrics stay company-wide (range KPIs, not records); the pipeline summary
+	// beside them follows the caller's scope like the board does.
+	summary, err := h.Repo.PipelineSummary(c.Request.Context(), viewerScope(c))
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "overview failed")
 		return
@@ -183,14 +185,27 @@ func (h *API) Overview(c *gin.Context) {
 	})
 }
 
+// PipelineBoard is the kanban. A scoped caller (sales rep) sees only their own
+// deals whatever ?owner= says: the query used to be passed straight through, so
+// a rep saw every rep's pipeline by default and could pick any other rep's with
+// ?owner=. The summary is scoped the same way. Unscoped callers keep ?owner= as
+// a filter.
+//
+// Each column carries count/amount/weighted_sum over all its deals, plus
+// shown (deals returned, capped at column_cap) and truncated.
 func (h *API) PipelineBoard(c *gin.Context) {
-	cols, err := h.Repo.PipelineBoard(c.Request.Context(), c.Query("owner"))
+	scope := viewerScope(c)
+	owner := c.Query("owner")
+	if scope != "" {
+		owner = ""
+	}
+	cols, err := h.Repo.PipelineBoard(c.Request.Context(), owner, scope)
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "pipeline failed")
 		return
 	}
-	summary, _ := h.Repo.PipelineSummary(c.Request.Context())
-	c.JSON(http.StatusOK, gin.H{"columns": cols, "summary": summary})
+	summary, _ := h.Repo.PipelineSummary(c.Request.Context(), scope)
+	c.JSON(http.StatusOK, gin.H{"columns": cols, "summary": summary, "column_cap": store.PipelineBoardCap})
 }
 
 func (h *API) BridgeStatus(c *gin.Context) {

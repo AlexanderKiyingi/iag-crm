@@ -133,6 +133,8 @@ func (h *API) MarkDealLost(c *gin.Context) {
 			notFound(c)
 		case errors.Is(err, store.ErrInvalidInput):
 			badRequest(c, "reason is required")
+		case errors.Is(err, store.ErrDealARBooked):
+			apierr.JSONStatus(c, http.StatusConflict, err.Error())
 		default:
 			apierr.JSONStatus(c, http.StatusInternalServerError, "mark lost failed")
 		}

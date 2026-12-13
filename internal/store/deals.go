@@ -222,6 +222,8 @@ func stageDefaultProbability(stage string) int {
 		return 75
 	case models.DealStageWon:
 		return 100
+	case models.DealStageLost:
+		return 0
 	default:
 		return 20
 	}
@@ -256,7 +258,9 @@ func (r *Repository) patchDealRow(ctx context.Context, id string, patch map[stri
 			add(col, v)
 		}
 	}
-	if v, ok := patch["probability"].(float64); ok {
+	// Lost forces probability to 0 (stageTransitionSets); an explicit value in
+	// the same body is ignored rather than assigned twice.
+	if v, ok := patch["probability"].(float64); ok && patch["stage"] != models.DealStageLost {
 		add("probability", int(v))
 	}
 	if v, ok := patch["amount"].(float64); ok {
@@ -288,30 +292,23 @@ func (r *Repository) patchDealRow(ctx context.Context, id string, patch map[stri
 		args = append(args, attrs.Arg())
 		i++
 	}
-	// Stamp the close date when a plain PATCH moves the deal to won or lost.
+	// Stamp the close dates when a plain PATCH moves the deal's stage. The rules
+	// live in stageTransitionSets so PATCH and /deals/:id/stage cannot drift
+	// apart again (won_at / lost_at used to be written only by SetDealStage, and
+	// the clients use PATCH — see stageTransitionSets for the full history).
 	//
-	// won_at / lost_at used to be written only by SetDealStage, and the clients
-	// do not use it: a PATCH carrying {"stage":"won"} already books the finance
-	// AR reference through finalizeDealWon, so nothing pushed anyone toward the
-	// dedicated verb. The column was left NULL, and PipelineSummary computes
-	// velocity as AVG(COALESCE(won_at, NOW()) - created_at) — so a deal closed
-	// this way kept ageing for ever and dragged the reported sales cycle up with
-	// it, silently and permanently.
-	//
-	// Set on the way in and cleared on the way out, so a deal reopened from won
-	// back to negotiation does not keep a close date for a close that no longer
-	// happened. COALESCE keeps the original timestamp on a re-save that leaves
-	// the deal won: the date a deal closed does not change because someone
-	// corrected its description afterwards.
+	// Probability follows the stage unless the body sets it: a PATCH that moves
+	// a deal to lost no longer leaves it at 75%, and one that re-saves the same
+	// stage keeps whatever probability the rep had typed.
 	if v, ok := patch["stage"].(string); ok {
-		switch v {
-		case models.DealStageWon:
-			sets = append(sets, "won_at = COALESCE(won_at, NOW())", "lost_at = NULL")
-		case models.DealStageLost:
-			sets = append(sets, "lost_at = COALESCE(lost_at, NOW())", "won_at = NULL")
-		default:
-			sets = append(sets, "won_at = NULL", "lost_at = NULL")
+		if err := r.guardDealReopen(ctx, id, v); err != nil {
+			return models.Deal{}, err
 		}
+		_, explicitProb := patch["probability"].(float64)
+		stageSets, stageArgs := stageTransitionSets(v, i, !explicitProb)
+		sets = append(sets, stageSets...)
+		args = append(args, stageArgs...)
+		i += len(stageArgs)
 	}
 	// Re-point the foreign key when the account changes. `account` writes
 	// account_name only, so moving a deal to another customer left account_id on
@@ -350,30 +347,113 @@ func (r *Repository) SetDealStage(ctx context.Context, id, stage string) (models
 	})
 }
 
+// setDealStageRow applies the stage move. Close dates and probability follow
+// stageTransitionSets, the same rules PATCH uses; a won deal with a booked
+// finance receivable cannot leave won (guardDealReopen). It runs inside
+// trackDealWrite's transaction, so the guard's row lock, the update, the
+// commission hook and the history row commit together.
 func (r *Repository) setDealStageRow(ctx context.Context, id, stage string) (models.Deal, error) {
-	prob := stageDefaultProbability(stage)
-	// Same close-stamp rules as PatchDeal. Inside the UPDATE the bare `stage`
-	// is the row's previous stage, so a repeated won keeps the original won_at
-	// (it was overwritten with NOW() on every call) and a reopen clears both.
-	var extra string
-	switch stage {
-	case models.DealStageWon:
-		extra = ", won_at = CASE WHEN stage = 'won' THEN COALESCE(won_at, NOW()) ELSE NOW() END, lost_at = NULL"
-	case models.DealStageLost:
-		extra = ", lost_at = CASE WHEN stage = 'lost' THEN COALESCE(lost_at, NOW()) ELSE NOW() END, won_at = NULL"
-	default:
-		extra = ", won_at = NULL, lost_at = NULL"
+	if err := r.guardDealReopen(ctx, id, stage); err != nil {
+		return models.Deal{}, err
 	}
+	sets, extra := stageTransitionSets(stage, 3, true)
+	args := append([]any{id, stage}, extra...)
 	_, err := r.db(ctx).Exec(ctx, `
-		UPDATE crm_deals SET stage = $2, probability = $3, updated_at = NOW()`+extra+` WHERE id = $1
-	`, id, stage, prob)
+		UPDATE crm_deals SET stage = $2, updated_at = NOW(), `+strings.Join(sets, ", ")+` WHERE id = $1
+	`, args...)
 	if err != nil {
 		return models.Deal{}, err
 	}
 	return r.afterDealWrite(ctx, id) // commission accrual hook (commissions.go)
 }
 
-func (r *Repository) PipelineBoard(ctx context.Context, owner string) ([]models.PipelineColumn, error) {
+// stageTransitionSets returns the SET fragments that keep won_at, lost_at and
+// probability consistent with a move into `stage`. Inside an UPDATE the bare
+// column `stage` on the right-hand side is the row's PREVIOUS stage, which is
+// what lets these tell "moved into won" from "re-saved while won".
+//
+//   - won:  won_at stamped when the deal was not already won (a repeated won
+//     keeps the original close date); lost_at cleared.
+//   - lost: lost_at stamped likewise; won_at cleared; probability 0.
+//   - any open stage: both cleared, so a reopened deal stops counting as closed
+//     in velocity and win-rate reads.
+//
+// Before this, SetDealStage set won_at/lost_at on the way in and never cleared
+// either on the way out, so a deal reopened from won kept a close date for a
+// close that no longer happened; and lost fell through to the default 20%
+// probability, so a lost deal still contributed to the weighted pipeline.
+//
+// Lost always sets probability 0. For other stages, when withProb is true, a
+// probability fragment is added using placeholders $argN (the new stage) and
+// $argN+1 (its default probability), whose values are returned in that order:
+// the default applies only when the stage actually changes, so re-saving the
+// same stage keeps a hand-set probability.
+func stageTransitionSets(stage string, argN int, withProb bool) ([]string, []any) {
+	var sets []string
+	switch stage {
+	case models.DealStageWon:
+		sets = []string{
+			"won_at = CASE WHEN stage = 'won' THEN COALESCE(won_at, NOW()) ELSE NOW() END",
+			"lost_at = NULL",
+		}
+	case models.DealStageLost:
+		sets = []string{
+			"lost_at = CASE WHEN stage = 'lost' THEN COALESCE(lost_at, NOW()) ELSE NOW() END",
+			"won_at = NULL",
+		}
+	default:
+		sets = []string{"won_at = NULL", "lost_at = NULL"}
+	}
+	if stage == models.DealStageLost {
+		// Lost is 0 whatever the body said: a lost deal carrying a probability
+		// is counted in the weighted pipeline.
+		sets = append(sets, "probability = 0")
+		return sets, nil
+	}
+	if !withProb {
+		return sets, nil
+	}
+	sets = append(sets, fmt.Sprintf(
+		"probability = CASE WHEN stage IS DISTINCT FROM $%d::text THEN $%d::int ELSE probability END", argN, argN+1))
+	return sets, []any{stage, stageDefaultProbability(stage)}
+}
+
+// guardDealReopen refuses to move a won deal out of won while it carries a
+// finance receivable reference. Winning a deal books an AR item in finance
+// (commerce.BookDealAR, via finalizeDealWon) and there is no reversal call in
+// financeclient: reopening the deal here would leave a live receivable in the
+// ledger for a sale the CRM no longer records, with nothing to flag it. The
+// receivable has to be credited/voided in finance first, after which the
+// reference can be cleared and the deal reopened.
+//
+// Returns pgx.ErrNoRows for an unknown deal, so callers answer 404.
+func (r *Repository) guardDealReopen(ctx context.Context, id, newStage string) error {
+	var cur string
+	var arRef *string
+	if err := r.db(ctx).QueryRow(ctx,
+		`SELECT stage, finance_ar_ref FROM crm_deals WHERE id = $1 FOR UPDATE`, id,
+	).Scan(&cur, &arRef); err != nil {
+		return err
+	}
+	if cur == models.DealStageWon && newStage != models.DealStageWon && arRef != nil && *arRef != "" {
+		return fmt.Errorf("%w: deal is won with finance receivable %s booked; reverse it in finance before reopening", ErrDealARBooked, *arRef)
+	}
+	return nil
+}
+
+// PipelineBoardCap is how many deals each board column carries. Totals are
+// computed over every matching deal, not just the ones shown.
+const PipelineBoardCap = 100
+
+// PipelineBoard returns the open-stage columns. owner is the caller's own
+// ?owner= filter; scope is the enforced sales-rep boundary (see
+// ListOpts.ScopeOwner) and is ANDed with it, never replaced by it.
+//
+// Count, Amount and WeightedSum cover every deal in the column. They used to be
+// summed over the first 100 deals only, so a busy stage under-reported its
+// pipeline with nothing on the screen saying so. Shown is how many deals are in
+// Deals, and Truncated says the column holds more than were returned.
+func (r *Repository) PipelineBoard(ctx context.Context, owner, scope string) ([]models.PipelineColumn, error) {
 	labels := map[string]string{
 		models.DealStageLead:        "Lead",
 		models.DealStageQualified:   "Qualified",
@@ -381,46 +461,90 @@ func (r *Repository) PipelineBoard(ctx context.Context, owner string) ([]models.
 		models.DealStageNegotiation: "Negotiation",
 		models.DealStageWon:         "Won",
 	}
+	type agg struct {
+		count            int
+		amount, weighted float64
+	}
+	where := []string{"1=1"}
+	args := []any{}
+	i := 1
+	where, args = applyScope(ListOpts{ScopeOwner: scope}, "owner", where, args, &i)
+	if owner != "" {
+		where = append(where, fmt.Sprintf("owner = $%d", i))
+		args = append(args, owner)
+		i++
+	}
+	rows, err := r.db(ctx).Query(ctx, `
+		SELECT stage, COUNT(*)::int, COALESCE(SUM(amount), 0)::float8,
+		       COALESCE(SUM(amount * probability / 100.0), 0)::float8
+		FROM crm_deals WHERE `+strings.Join(where, " AND ")+` GROUP BY stage`, args...)
+	if err != nil {
+		return nil, err
+	}
+	totals := map[string]agg{}
+	for rows.Next() {
+		var st string
+		var a agg
+		if err := rows.Scan(&st, &a.count, &a.amount, &a.weighted); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		totals[st] = a
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
 	var cols []models.PipelineColumn
 	for _, stage := range []string{
 		models.DealStageLead, models.DealStageQualified, models.DealStageProposal, models.DealStageNegotiation,
 	} {
-		opts := ListOpts{Limit: 100, Stage: stage, Owner: owner}
+		opts := ListOpts{Limit: PipelineBoardCap, Stage: stage, Owner: owner, ScopeOwner: scope}
 		deals, _, err := r.ListDeals(ctx, opts)
 		if err != nil {
 			return nil, err
 		}
-		var weighted float64
-		for _, d := range deals {
-			weighted += d.Amount * float64(d.Probability) / 100
+		if deals == nil {
+			deals = []models.Deal{}
 		}
+		t := totals[stage]
 		cols = append(cols, models.PipelineColumn{
 			Stage:       stage,
 			Label:       labels[stage],
-			Count:       len(deals),
-			WeightedSum: weighted,
+			Count:       t.count,
+			Amount:      t.amount,
+			WeightedSum: t.weighted,
+			Shown:       len(deals),
+			Truncated:   t.count > len(deals),
 			Deals:       deals,
 		})
 	}
 	return cols, nil
 }
 
-func (r *Repository) PipelineSummary(ctx context.Context) (map[string]any, error) {
+// PipelineSummary is the headline pipeline numbers. scope, when set, confines
+// them to that owner's deals (a sales rep's board summary was company-wide).
+func (r *Repository) PipelineSummary(ctx context.Context, scope string) (map[string]any, error) {
+	ownerSQL := ""
+	args := []any{}
+	if scope != "" {
+		ownerSQL = " AND owner = $1"
+		args = append(args, scope)
+	}
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT
 			COUNT(*)::int,
 			COALESCE(SUM(amount * probability / 100.0), 0),
 			COALESCE(AVG(amount), 0),
 			COALESCE(AVG(EXTRACT(EPOCH FROM (COALESCE(won_at, NOW()) - created_at)) / 86400), 0)
-		FROM crm_deals WHERE stage NOT IN ('lost')
-	`)
+		FROM crm_deals WHERE stage NOT IN ('lost')`+ownerSQL, args...)
 	var count int
 	var weighted, avgDeal, avgDays float64
 	if err := row.Scan(&count, &weighted, &avgDeal, &avgDays); err != nil {
 		return nil, err
 	}
 	var won, closed int
-	_ = r.db(ctx).QueryRow(ctx, `SELECT COUNT(*) FILTER (WHERE stage = 'won'), COUNT(*) FILTER (WHERE stage IN ('won','lost')) FROM crm_deals`).Scan(&won, &closed)
+	_ = r.db(ctx).QueryRow(ctx, `SELECT COUNT(*) FILTER (WHERE stage = 'won'), COUNT(*) FILTER (WHERE stage IN ('won','lost')) FROM crm_deals WHERE 1=1`+ownerSQL, args...).Scan(&won, &closed)
 	winRate := 0.0
 	if closed > 0 {
 		winRate = float64(won) / float64(closed) * 100
@@ -435,7 +559,8 @@ func (r *Repository) PipelineSummary(ctx context.Context) (map[string]any, error
 }
 
 // DealForecast sums the open pipeline expected to close within the horizon.
-func (r *Repository) DealForecast(ctx context.Context, horizonDays int) (map[string]any, error) {
+// scope, when set, confines it to that owner's deals.
+func (r *Repository) DealForecast(ctx context.Context, horizonDays int, scope string) (map[string]any, error) {
 	var count int
 	var expected, committed float64
 	err := r.db(ctx).QueryRow(ctx, `
@@ -447,7 +572,8 @@ func (r *Repository) DealForecast(ctx context.Context, horizonDays int) (map[str
 		WHERE stage NOT IN ('won','lost')
 		  AND close_date IS NOT NULL
 		  AND close_date <= NOW() + ($1 || ' days')::interval
-	`, fmt.Sprint(horizonDays)).Scan(&count, &expected, &committed)
+		  AND ($2 = '' OR owner = $2)
+	`, fmt.Sprint(horizonDays), scope).Scan(&count, &expected, &committed)
 	if err != nil {
 		return nil, err
 	}
