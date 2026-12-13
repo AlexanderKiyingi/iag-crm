@@ -15,6 +15,7 @@ var ownedTables = map[string]bool{
 	"crm_accounts": true, "crm_contacts": true, "crm_leads": true,
 	"crm_deals": true, "crm_quotes": true, "crm_activities": true,
 	"crm_tickets": true, "crm_campaigns": true,
+	"crm_module_records": true,
 }
 
 // RecordOwner returns the owner of one row. found is false when the id is not
