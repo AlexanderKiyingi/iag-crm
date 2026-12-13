@@ -154,6 +154,23 @@ func (r *Repository) GetQuote(ctx context.Context, id string) (models.Quote, err
 }
 
 func (r *Repository) PatchQuote(ctx context.Context, id string, patch map[string]any) (models.Quote, error) {
+	// Sent and signed are reached through POST /quotes/:id/send and /sign,
+	// which book the AR entry and open the contract. A PATCH that set status
+	// to signed skipped both and still read as a signed quote. Re-sending the
+	// status a quote already has is fine: an edit form sends every field.
+	if raw, ok := patch["status"].(string); ok {
+		next := strings.ToLower(strings.TrimSpace(raw))
+		if next == "sent" || next == "signed" {
+			cur, err := r.GetQuote(ctx, id)
+			if err != nil {
+				return models.Quote{}, err
+			}
+			if !strings.EqualFold(cur.Status, next) {
+				return models.Quote{}, fmt.Errorf("%w: a quote becomes %s through its %s action, not an edit",
+					ErrInvalidInput, next, map[string]string{"sent": "Send", "signed": "Sign"}[next])
+			}
+		}
+	}
 	sets := []string{}
 	args := []any{id}
 	i := 2
@@ -167,6 +184,41 @@ func (r *Repository) PatchQuote(ctx context.Context, id string, patch map[string
 			args = append(args, v)
 			i++
 		}
+	}
+	// valid_until and the deal were accepted on create and ignored here, so
+	// extending a quote's validity or re-pointing it at another deal returned
+	// 200 and changed nothing.
+	if v, ok := patch["valid_until"]; ok {
+		sets = append(sets, fmt.Sprintf("valid_until = $%d", i))
+		args = append(args, parsePatchTime(v))
+		i++
+	}
+	if v, ok := patch["deal_id"].(string); ok {
+		sets = append(sets, fmt.Sprintf("deal_id = $%d", i))
+		args = append(args, nullStr(strings.TrimSpace(v)))
+		i++
+	} else if v, ok := patch["deal"].(string); ok {
+		dealID := ""
+		if v = strings.TrimSpace(v); v != "" {
+			resolved, err := r.resolveDealID(ctx, v)
+			if err != nil {
+				return models.Quote{}, err
+			}
+			if resolved == "" {
+				// The client may hold the id where the name was missing; an
+				// edit re-sends it unchanged, and clearing the link for that
+				// would be the silent loss this branch exists to stop.
+				var byID string
+				if err := r.db(ctx).QueryRow(ctx, `SELECT id FROM crm_deals WHERE id::text = $1`, v).Scan(&byID); err != nil {
+					return models.Quote{}, fmt.Errorf("%w: deal %q not found", ErrInvalidInput, v)
+				}
+				resolved = byID
+			}
+			dealID = resolved
+		}
+		sets = append(sets, fmt.Sprintf("deal_id = $%d", i))
+		args = append(args, nullStr(dealID))
+		i++
 	}
 	if raw, ok := patch["line_items"]; ok {
 		items := normalizeQuoteLines(raw)
@@ -829,8 +881,16 @@ func (r *Repository) PatchCampaign(ctx context.Context, id string, patch map[str
 		}
 		add("status", next)
 	}
-	if v, ok := patch["budget_usd"].(float64); ok {
-		add("budget_usd", v)
+	// A blank budget clears it (the column is nullable); the dates were
+	// accepted on create and ignored here.
+	if v, ok := patch["budget_usd"]; ok {
+		add("budget_usd", parsePatchNumber(v))
+	}
+	if v, ok := patch["starts_on"]; ok {
+		add("starts_on", parsePatchTime(v))
+	}
+	if v, ok := patch["ends_on"]; ok {
+		add("ends_on", parsePatchTime(v))
 	}
 	if len(sets) == 1 {
 		return cur, nil
