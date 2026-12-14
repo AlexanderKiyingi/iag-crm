@@ -28,7 +28,12 @@ const (
 	TypeQuoteSent      = "crm.quote.sent"
 	TypeQuoteSigned    = "crm.quote.signed"
 	TypeAccountCreated = "crm.account.created"
-	TypeContactCreated = "crm.contact.created"
+	// Account lifecycle: a customer that has traded is set inactive rather
+	// than deleted; DMS outlets keep crm_ref pointing at it.
+	TypeAccountDeactivated = "crm.account.deactivated"
+	TypeAccountReactivated = "crm.account.reactivated"
+	TypeAccountDeleted     = "crm.account.deleted"
+	TypeContactCreated     = "crm.contact.created"
 	// TypeAccountMerged / TypeContactMerged announce that merged_ids no longer
 	// exist and every reference now points at survivor_id.
 	TypeAccountMerged    = "crm.account.merged"
