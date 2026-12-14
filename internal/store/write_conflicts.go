@@ -26,20 +26,41 @@ type LeadConvertedError struct {
 func (e *LeadConvertedError) Error() string        { return "lead already converted" }
 func (e *LeadConvertedError) Is(target error) bool { return target == ErrConflict }
 
-// accountReferencedError words the refusal for an account that still has
-// contacts, quotes or tickets: migration 0017 made those three account_id
-// columns NOT NULL with ON DELETE RESTRICT, so the delete cannot go through
-// until they are moved or removed.
-func accountReferencedError(contacts, quotes, tickets int) *ReferencedError {
+// accountRefs counts what still points at an account. Contacts, quotes and
+// tickets hold account_id NOT NULL ON DELETE RESTRICT (migration 0017) and
+// can be moved to another customer. Deals and outlets are trading history:
+// their foreign keys are ON DELETE SET NULL, so a delete would silently strip
+// the customer from them. DMSLinked is a distribution outlet that points back
+// at this account (crm_accounts.dms_ref); DMS keeps the account id in
+// dms_outlets.crm_ref and is not told about a delete.
+type accountRefs struct {
+	Contacts, Quotes, Tickets, Deals, Outlets int
+	DMSLinked                                 bool
+}
+
+// history reports whether the account has anything the platform rule says
+// must be kept: once a customer has traded, it is set inactive, not deleted.
+func (a accountRefs) history() bool { return a.Deals > 0 || a.Outlets > 0 || a.DMSLinked }
+
+func (a accountRefs) any() bool {
+	return a.Contacts+a.Quotes+a.Tickets > 0 || a.history()
+}
+
+// accountReferencedError words the refusal. With only contacts, quotes or
+// tickets left the answer is to move or delete them; once the customer has
+// deals, outlets or a distribution link the answer is to set it inactive.
+func accountReferencedError(a accountRefs) *ReferencedError {
 	counts := map[string]int{}
 	var parts []string
 	for _, k := range []struct {
 		n              int
 		one, many, key string
 	}{
-		{contacts, "contact", "contacts", "contacts"},
-		{quotes, "quote", "quotes", "quotes"},
-		{tickets, "ticket", "tickets", "tickets"},
+		{a.Contacts, "contact", "contacts", "contacts"},
+		{a.Quotes, "quote", "quotes", "quotes"},
+		{a.Tickets, "ticket", "tickets", "tickets"},
+		{a.Deals, "deal", "deals", "deals"},
+		{a.Outlets, "outlet", "outlets", "outlets"},
 	} {
 		if k.n <= 0 {
 			continue
@@ -51,8 +72,26 @@ func accountReferencedError(contacts, quotes, tickets int) *ReferencedError {
 		}
 		parts = append(parts, fmt.Sprintf("%d %s", k.n, word))
 	}
+	if !a.history() {
+		return &ReferencedError{
+			Message: "This customer still has " + joinAnd(parts) + "; move or delete them first",
+			Counts:  counts,
+		}
+	}
+	var what string
+	switch {
+	case len(parts) > 0 && a.DMSLinked:
+		what = "has " + joinAnd(parts) + " and is linked to a distribution outlet"
+	case a.DMSLinked:
+		what = "is linked to a distribution outlet"
+	default:
+		what = "has " + joinAnd(parts)
+	}
+	if a.DMSLinked {
+		counts["distribution_links"] = 1
+	}
 	return &ReferencedError{
-		Message: "This customer still has " + joinAnd(parts) + "; move or delete them first",
+		Message: "This customer " + what + "; set its status to inactive instead of deleting it",
 		Counts:  counts,
 	}
 }

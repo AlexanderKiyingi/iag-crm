@@ -664,34 +664,40 @@ func (r *Repository) PatchAccount(ctx context.Context, id string, patch map[stri
 	return r.GetAccount(ctx, id)
 }
 
-// DeleteAccount removes an account nothing blocks. Contacts, quotes and
+// DeleteAccount removes an account nothing depends on. Contacts, quotes and
 // tickets hold account_id NOT NULL ON DELETE RESTRICT (migration 0017), so an
 // account with any of them returns a *ReferencedError naming what is left
-// instead of a foreign-key failure. An unknown id is pgx.ErrNoRows.
+// instead of a foreign-key failure. An account with deals or outlets, or one
+// linked to a distribution outlet (dms_ref), is refused too: those links are
+// ON DELETE SET NULL or live in DMS, so the delete would quietly orphan them.
+// Such a customer is set inactive instead. An unknown id is pgx.ErrNoRows.
 //
-// The row lock conflicts with the FOR KEY SHARE lock a concurrent contact,
-// quote or ticket insert takes on its parent, so a reference cannot appear
-// between the count and the delete.
+// The row lock conflicts with the FOR KEY SHARE lock a concurrent insert of a
+// child row takes on its parent, so a reference cannot appear between the
+// count and the delete.
 func (r *Repository) DeleteAccount(ctx context.Context, id string) error {
 	if !isUUID(id) {
 		return pgx.ErrNoRows
 	}
 	return r.WithinTx(ctx, func(ctx context.Context) error {
-		var one int
+		var dmsRef string
 		if err := r.db(ctx).QueryRow(ctx,
-			`SELECT 1 FROM crm_accounts WHERE id = $1 FOR UPDATE`, id).Scan(&one); err != nil {
+			`SELECT COALESCE(dms_ref, '') FROM crm_accounts WHERE id = $1 FOR UPDATE`, id).Scan(&dmsRef); err != nil {
 			return err
 		}
-		var contacts, quotes, tickets int
+		refs := accountRefs{DMSLinked: strings.TrimSpace(dmsRef) != ""}
 		if err := r.db(ctx).QueryRow(ctx, `
 			SELECT (SELECT count(*) FROM crm_contacts WHERE account_id = $1),
 			       (SELECT count(*) FROM crm_quotes   WHERE account_id = $1),
-			       (SELECT count(*) FROM crm_tickets  WHERE account_id = $1)`, id).
-			Scan(&contacts, &quotes, &tickets); err != nil {
+			       (SELECT count(*) FROM crm_tickets  WHERE account_id = $1),
+			       (SELECT count(*) FROM crm_deals    WHERE account_id = $1),
+			       (SELECT count(*) FROM crm_outlets  WHERE account_id = $1)
+			     + (SELECT count(*) FROM crm_loyalty_outlets WHERE account_id = $1)`, id).
+			Scan(&refs.Contacts, &refs.Quotes, &refs.Tickets, &refs.Deals, &refs.Outlets); err != nil {
 			return err
 		}
-		if contacts+quotes+tickets > 0 {
-			return accountReferencedError(contacts, quotes, tickets)
+		if refs.any() {
+			return accountReferencedError(refs)
 		}
 		tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_accounts WHERE id = $1`, id)
 		if err != nil {
