@@ -283,7 +283,7 @@ func (r *Repository) CreateSegment(ctx context.Context, in map[string]any) (map[
 }
 
 func (r *Repository) ListJourneys(ctx context.Context, opts ListOpts) ([]map[string]any, int, error) {
-	return r.listGeneric(ctx, "crm_journeys", opts, "name, trigger, template, goal, status, enrolled, conversion")
+	return r.listGeneric(ctx, "crm_journeys", opts, "code, name, trigger, template, goal, status, enrolled, conversion")
 }
 
 func (r *Repository) CreateJourney(ctx context.Context, in map[string]any) (map[string]any, error) {

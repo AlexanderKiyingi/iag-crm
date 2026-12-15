@@ -726,7 +726,7 @@ func scanContact(row pgx.Row) (models.Contact, error) {
 	var attrs []byte
 	err := row.Scan(
 		&c.ID, &accountID, &c.Account, &c.Name, &c.Title, &c.Email, &c.Phone,
-		&c.BuyerRole, &c.Owner, &c.Primary, &c.Status, &attrs, &c.CreatedAt, &c.UpdatedAt,
+		&c.BuyerRole, &c.Owner, &c.Primary, &c.Status, &attrs, &c.CreatedAt, &c.UpdatedAt, &c.Code,
 	)
 	c.Attrs = decodeAttrs(attrs)
 	if err != nil {
@@ -766,7 +766,8 @@ func (r *Repository) ListContacts(ctx context.Context, opts ListOpts) ([]models.
 	}
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at
+		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at,
+		       COALESCE(code, '')
 		FROM crm_contacts WHERE `+whereSQL+` ORDER BY name LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1), args...)
 	if err != nil {
 		return nil, 0, err
@@ -785,7 +786,8 @@ func (r *Repository) ListContacts(ctx context.Context, opts ListOpts) ([]models.
 
 func (r *Repository) GetContact(ctx context.Context, id string) (models.Contact, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at
+		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at,
+		       COALESCE(code, '')
 		FROM crm_contacts WHERE id = $1
 	`, id)
 	return scanContact(row)

@@ -323,7 +323,7 @@ func scanActivity(row pgx.Row) (models.Activity, error) {
 	var attrs []byte
 	err := row.Scan(
 		&a.ID, &a.Type, &a.Subject, &a.Body, &accountID, &a.Account, &contactID, &dealID,
-		&outletRef, &a.Owner, &a.OccurredAt, &dueAt, &a.Status, &attrs, &a.CreatedAt,
+		&outletRef, &a.Owner, &a.OccurredAt, &dueAt, &a.Status, &attrs, &a.CreatedAt, &a.Code,
 	)
 	a.DueAt = dueAt
 	a.Attrs = decodeAttrs(attrs)
@@ -396,7 +396,8 @@ func (r *Repository) ListActivities(ctx context.Context, opts ListOpts) ([]model
 
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, activity_type, subject, body, account_id, account_name, contact_id, deal_id, outlet_ref, owner, occurred_at, due_at, status, attrs, created_at
+		SELECT id, activity_type, subject, body, account_id, account_name, contact_id, deal_id, outlet_ref, owner, occurred_at, due_at, status, attrs, created_at,
+		       COALESCE(code, '')
 		FROM crm_activities WHERE `+whereSQL+`
 		ORDER BY occurred_at DESC LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1)+`
 	`, args...)
@@ -477,7 +478,8 @@ func (r *Repository) CreateActivity(ctx context.Context, in ActivityInput) (mode
 		return models.Activity{}, err
 	}
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, activity_type, subject, body, account_id, account_name, contact_id, deal_id, outlet_ref, owner, occurred_at, due_at, status, attrs, created_at
+		SELECT id, activity_type, subject, body, account_id, account_name, contact_id, deal_id, outlet_ref, owner, occurred_at, due_at, status, attrs, created_at,
+		       COALESCE(code, '')
 		FROM crm_activities WHERE id = $1
 	`, id)
 	a, err := scanActivity(row)

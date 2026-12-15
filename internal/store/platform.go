@@ -283,7 +283,8 @@ func (r *Repository) DeleteActivity(ctx context.Context, id string) error {
 func (r *Repository) GetActivity(ctx context.Context, id string) (models.Activity, error) {
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, activity_type, subject, body, account_id, account_name, contact_id, deal_id,
-		       outlet_ref, owner, occurred_at, due_at, status, attrs, created_at
+		       outlet_ref, owner, occurred_at, due_at, status, attrs, created_at,
+		       COALESCE(code, '')
 		FROM crm_activities WHERE id = $1
 	`, id)
 	a, err := scanActivity(row)
