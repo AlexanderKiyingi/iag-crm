@@ -104,9 +104,9 @@ type QuoteInput struct {
 
 func (r *Repository) CreateQuote(ctx context.Context, in QuoteInput) (models.Quote, error) {
 	id := r.NewID()
-	if in.Ref == "" {
-		in.Ref = id
-	}
+	// A quote created without a number gets the next QT-#### (it used to
+	// take its own uuid, which read as a code on every list and document).
+	minted := strings.TrimSpace(in.Ref) == ""
 	if in.Currency == "" {
 		in.Currency = "USD"
 	}
@@ -127,14 +127,24 @@ func (r *Repository) CreateQuote(ctx context.Context, in QuoteInput) (models.Quo
 	}
 	lineRaw, _ := json.Marshal(in.LineItems)
 	now := time.Now().UTC()
-	_, err = r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_quotes (id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
-			valid_until, total, status, version, owner, line_items, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'draft',1,$12,$13,$14,$14)
-	`, id, in.Ref, accountID, accountName, nullStr(dealID), in.Template, in.Currency,
-		in.Incoterms, in.PaymentTerms, in.ValidUntil, in.Total, in.Owner, lineRaw, now)
-	if err != nil {
-		return models.Quote{}, err
+	for attempt := 1; ; attempt++ {
+		if minted {
+			if in.Ref, err = r.nextQuoteRef(ctx); err != nil {
+				return models.Quote{}, err
+			}
+		}
+		_, err = r.db(ctx).Exec(ctx, `
+			INSERT INTO crm_quotes (id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
+				valid_until, total, status, version, owner, line_items, created_at, updated_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'draft',1,$12,$13,$14,$14)
+		`, id, in.Ref, accountID, accountName, nullStr(dealID), in.Template, in.Currency,
+			in.Incoterms, in.PaymentTerms, in.ValidUntil, in.Total, in.Owner, lineRaw, now)
+		if err == nil {
+			break
+		}
+		if !minted || !isQuoteRefClash(err) || attempt >= quoteRefAttempts {
+			return models.Quote{}, err
+		}
 	}
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
