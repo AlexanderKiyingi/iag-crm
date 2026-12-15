@@ -58,6 +58,7 @@ type Commission struct {
 	ID          string  `json:"id"`
 	DealID      *string `json:"deal_id"`
 	DealName    string  `json:"deal_name"`
+	DealCode    string  `json:"deal_code,omitempty"`
 	AccountName string  `json:"account_name"`
 	OwnerID     string  `json:"owner_id"`
 	OwnerName   string  `json:"owner_name"`
@@ -557,14 +558,15 @@ func (r *Repository) SyncCommissions(ctx context.Context) (CommissionSyncResult,
 const commissionCols = `id::text, deal_id::text, deal_name, account_name, owner_id, plan_id::text,
 	plan_name, deal_amount::float8, currency, rate_pct::float8, amount::float8, status, won_at,
 	approved_at, approved_by, paid_at, payout_ref, reversed_at, reason,
-	tier_threshold_pct::float8, attainment_pct::float8`
+	tier_threshold_pct::float8, attainment_pct::float8,
+	COALESCE((SELECT d.code FROM crm_deals d WHERE d.id = crm_commissions.deal_id), '')`
 
 func scanCommission(row pgx.Row) (Commission, error) {
 	var c Commission
 	err := row.Scan(&c.ID, &c.DealID, &c.DealName, &c.AccountName, &c.OwnerID, &c.PlanID,
 		&c.PlanName, &c.DealAmount, &c.Currency, &c.RatePct, &c.Amount, &c.Status, &c.WonAt,
 		&c.ApprovedAt, &c.ApprovedBy, &c.PaidAt, &c.PayoutRef, &c.ReversedAt, &c.Reason,
-		&c.TierThresholdPct, &c.AttainmentPct)
+		&c.TierThresholdPct, &c.AttainmentPct, &c.DealCode)
 	// The CRM keeps no user directory: the owner is identified by the email on
 	// the deal, so that is also the display name.
 	c.OwnerName = c.OwnerID

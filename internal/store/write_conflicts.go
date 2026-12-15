@@ -20,7 +20,8 @@ func (e *ReferencedError) Is(target error) bool { return target == ErrConflict }
 // LeadConvertedError is a second conversion of a lead that already has its
 // deal. DealID is that deal, when the lead still records it.
 type LeadConvertedError struct {
-	DealID string
+	DealID   string
+	DealCode string
 }
 
 func (e *LeadConvertedError) Error() string        { return "lead already converted" }

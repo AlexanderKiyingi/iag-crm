@@ -14,7 +14,8 @@ import (
 // dealColumns is the select list scanDeal reads, in order.
 const dealColumns = `id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
 		       description, source, dms_linked, close_date, notes, finance_ar_ref, attrs, created_at, updated_at,
-		       next_step, next_step_due, forecast_category, lost_reason, won_at, lost_at, line_items`
+		       next_step, next_step_due, forecast_category, lost_reason, won_at, lost_at, line_items,
+		       COALESCE(code, '')`
 
 func scanDeal(row pgx.Row) (models.Deal, error) {
 	var d models.Deal
@@ -30,6 +31,7 @@ func scanDeal(row pgx.Row) (models.Deal, error) {
 		&d.Currency, &d.Amount, &d.AmountDisplay, &d.Description, &d.Source, &d.DmsLinked,
 		&closeDate, &d.Notes, &financeAR, &attrs, &d.CreatedAt, &d.UpdatedAt,
 		&d.NextStep, &nextStepDue, &forecast, &d.LostReason, &d.WonAt, &d.LostAt, &lineItems,
+		&d.Code,
 	)
 	d.Attrs = decodeAttrs(attrs)
 	fillDealWorkspace(&d, nextStepDue, forecast, lineItems)

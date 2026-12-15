@@ -15,7 +15,8 @@ import (
 // repeated verbatim in three queries; 0012 adding five columns to two of them
 // and not the third is exactly the drift this prevents.
 const leadColumns = `id, name, company, email, phone, source, segment, region, score, status, owner, notes,
-	       account_id, account_name, next_follow_up_at, estimated_value, currency, attrs, created_at, updated_at`
+	       account_id, account_name, next_follow_up_at, estimated_value, currency, attrs, created_at, updated_at,
+	       COALESCE(code, '')`
 
 func scanLead(row pgx.Row) (models.Lead, error) {
 	var l models.Lead
@@ -32,7 +33,7 @@ func scanLead(row pgx.Row) (models.Lead, error) {
 		&l.ID, &l.Name, &l.Company, &l.Email, &l.Phone, &l.Source, &l.Segment,
 		&l.Region, &l.Score, &l.Status, &l.Owner, &l.Notes,
 		&accountID, &l.Account, &nextFollowUp, &estimatedValue, &l.Currency,
-		&attrs, &l.CreatedAt, &l.UpdatedAt,
+		&attrs, &l.CreatedAt, &l.UpdatedAt, &l.Code,
 	)
 	if err != nil {
 		return l, err
@@ -241,13 +242,16 @@ func (r *Repository) ConvertLead(ctx context.Context, leadID string, dealIn Deal
 		// waits here, then finds status 'converted' and stops.
 		var status string
 		var convertedDealID *string
+		var convertedDealCode string
 		if err := r.db(ctx).QueryRow(ctx,
-			`SELECT status, converted_deal_id::text FROM crm_leads WHERE id = $1 FOR UPDATE`, leadID).
-			Scan(&status, &convertedDealID); err != nil {
+			`SELECT status, converted_deal_id::text,
+			        COALESCE((SELECT d.code FROM crm_deals d WHERE d.id = crm_leads.converted_deal_id), '')
+			   FROM crm_leads WHERE id = $1 FOR UPDATE`, leadID).
+			Scan(&status, &convertedDealID, &convertedDealCode); err != nil {
 			return err
 		}
 		if strings.EqualFold(strings.TrimSpace(status), models.LeadStatusConverted) {
-			e := &LeadConvertedError{}
+			e := &LeadConvertedError{DealCode: convertedDealCode}
 			if convertedDealID != nil {
 				e.DealID = *convertedDealID
 			}

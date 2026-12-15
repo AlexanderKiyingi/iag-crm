@@ -481,7 +481,7 @@ func (h *API) DeleteSegment(c *gin.Context) {
 
 func (h *API) GetJourney(c *gin.Context) {
 	genericGet(c, func(ctx *gin.Context, id string) (map[string]any, error) {
-		return h.Repo.GetGenericRow(ctx.Request.Context(), "crm_journeys", "name, trigger, template, goal, status, enrolled, conversion", id)
+		return h.Repo.GetGenericRow(ctx.Request.Context(), "crm_journeys", "code, name, trigger, template, goal, status, enrolled, conversion", id)
 	})
 }
 func (h *API) PatchJourney(c *gin.Context) {

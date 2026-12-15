@@ -149,6 +149,8 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/accounts/duplicates", auth.RequirePerm("accounts.read"), api.ListAccountDuplicates)
 	v1.POST("/accounts/:id/merge", auth.RequirePerm("accounts.update"), auth.RequirePerm("accounts.delete"), api.MergeAccounts)
 	v1.POST("/accounts", auth.RequirePerm("accounts.create"), api.CreateAccount)
+	// Record number (CUS-0012, DEAL-0003, QT-0001) to id; per-kind read perm in the handler.
+	v1.GET("/resolve/:kind/:number", auth.RequireAnyPerm("accounts.read", "contacts.read", "leads.read", "deals.read", "quotes.read", "activities.read", "tickets.read", "journeys.read"), api.ResolveRecord)
 	v1.GET("/accounts/:id", auth.RequirePerm("accounts.read"), api.GetAccount)
 	v1.GET("/accounts/:id/360", auth.RequirePerm("accounts.read"), api.GetAccount360)
 	v1.PATCH("/accounts/:id", auth.RequirePerm("accounts.update"), api.PatchAccount)

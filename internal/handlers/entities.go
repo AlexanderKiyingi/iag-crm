@@ -330,7 +330,7 @@ func (h *API) ConvertLead(c *gin.Context) {
 		}
 		var converted *store.LeadConvertedError
 		if errors.As(err, &converted) {
-			apierr.JSONWith(c, http.StatusConflict, converted.Error(), gin.H{"deal_id": converted.DealID})
+			apierr.JSONWith(c, http.StatusConflict, converted.Error(), gin.H{"deal_id": converted.DealID, "deal_code": converted.DealCode})
 			return
 		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "convert lead failed")

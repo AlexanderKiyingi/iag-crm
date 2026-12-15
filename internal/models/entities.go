@@ -34,6 +34,8 @@ type Account struct {
 	ID                 string    `json:"id"`
 	// Code is the human-readable party code (CUS-0001), distinct from the uuid id.
 	Code               string    `json:"code,omitempty"`
+	// Ref is the link number (ACCT-0001), for accounts with no party code.
+	Ref                string    `json:"ref,omitempty"`
 	Name               string    `json:"name"`
 	Type               string    `json:"type"`
 	Country            string    `json:"country"`
@@ -66,6 +68,8 @@ type Account struct {
 
 type Contact struct {
 	ID        string `json:"id"`
+	// Code is the number people see and links carry; the id stays the key.
+	Code string `json:"code,omitempty"`
 	AccountID string `json:"account_id,omitempty"`
 	Account   string `json:"account"`
 	Name      string `json:"name"`
@@ -88,6 +92,8 @@ type Contact struct {
 
 type Lead struct {
 	ID      string `json:"id"`
+	// Code is the number people see and links carry; the id stays the key.
+	Code string `json:"code,omitempty"`
 	Name    string `json:"name"`
 	Company string `json:"company"`
 	Email   string `json:"email"`
@@ -120,6 +126,8 @@ type Lead struct {
 
 type Deal struct {
 	ID            string     `json:"id"`
+	// Code is the number people see and links carry; the id stays the key.
+	Code string `json:"code,omitempty"`
 	Name          string     `json:"name"`
 	AccountID     string     `json:"account_id,omitempty"`
 	Account       string     `json:"account"`
@@ -217,6 +225,7 @@ type Quote struct {
 	Account      string          `json:"account"`
 	DealID       string          `json:"deal_id,omitempty"`
 	DealName     string          `json:"deal_name,omitempty"`
+	DealCode     string          `json:"deal_code,omitempty"`
 	Template     string          `json:"template"`
 	Currency     string          `json:"currency"`
 	Incoterms    string          `json:"incoterms"`
@@ -235,6 +244,8 @@ type Quote struct {
 
 type Activity struct {
 	ID         string    `json:"id"`
+	// Code is the number people see and links carry; the id stays the key.
+	Code string `json:"code,omitempty"`
 	Type       string    `json:"type"`
 	Subject    string    `json:"subject"`
 	Body       string    `json:"body,omitempty"`

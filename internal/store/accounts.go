@@ -193,6 +193,28 @@ func (r *Repository) linkNames(ctx context.Context, table string, ids []string) 
 	return out, rows.Err()
 }
 
+// linkCodes maps ids to the record numbers (DEAL-0007) of a table with a
+// code column, so a read can link a related record by number, not uuid.
+func (r *Repository) linkCodes(ctx context.Context, table string, ids []string) (map[string]string, error) {
+	out := map[string]string{}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	rows, err := r.db(ctx).Query(ctx, `SELECT id::text, COALESCE(code, '') FROM `+table+` WHERE id::text = ANY($1)`, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, code string
+		if err := rows.Scan(&id, &code); err != nil {
+			return nil, err
+		}
+		out[id] = code
+	}
+	return out, rows.Err()
+}
+
 // fillActivityLinks and fillTicketLinks put contact_name / deal_name on the
 // read model. Two queries per list, none per row; a failure leaves the names
 // blank rather than failing the read, because the ids are still there.
@@ -394,7 +416,7 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 		&a.Value, &amount, &currency, &creditLimit, &a.Health, &a.Status, &a.Bridged,
 		&dmsRef, &email, &phone, &address, &lat, &lng,
 		&billingOrg, &billingID, &financeRef, &attrs,
-		&a.LastTouchAt, &a.CreatedAt, &a.UpdatedAt,
+		&a.LastTouchAt, &a.CreatedAt, &a.UpdatedAt, &a.Ref,
 	)
 	a.Attrs = decodeAttrs(attrs)
 	if code != nil {
@@ -486,7 +508,7 @@ func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.
 		       value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
 		       dms_ref, email, phone, address, latitude, longitude,
 		       billing_org_id, billing_identity_id, finance_customer_ref, attrs,
-		       last_touch_at, created_at, updated_at
+		       last_touch_at, created_at, updated_at, COALESCE(ref, '')
 		FROM crm_accounts
 		WHERE `+whereSQL+`
 		ORDER BY last_touch_at DESC
@@ -513,7 +535,7 @@ func (r *Repository) GetAccount(ctx context.Context, id string) (models.Account,
 		       value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
 		       dms_ref, email, phone, address, latitude, longitude,
 		       billing_org_id, billing_identity_id, finance_customer_ref, attrs,
-		       last_touch_at, created_at, updated_at
+		       last_touch_at, created_at, updated_at, COALESCE(ref, '')
 		FROM crm_accounts WHERE id = $1
 	`, id)
 	return scanAccount(row)
@@ -726,7 +748,7 @@ func scanContact(row pgx.Row) (models.Contact, error) {
 	var attrs []byte
 	err := row.Scan(
 		&c.ID, &accountID, &c.Account, &c.Name, &c.Title, &c.Email, &c.Phone,
-		&c.BuyerRole, &c.Owner, &c.Primary, &c.Status, &attrs, &c.CreatedAt, &c.UpdatedAt,
+		&c.BuyerRole, &c.Owner, &c.Primary, &c.Status, &attrs, &c.CreatedAt, &c.UpdatedAt, &c.Code,
 	)
 	c.Attrs = decodeAttrs(attrs)
 	if err != nil {
@@ -766,7 +788,8 @@ func (r *Repository) ListContacts(ctx context.Context, opts ListOpts) ([]models.
 	}
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at
+		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at,
+		       COALESCE(code, '')
 		FROM crm_contacts WHERE `+whereSQL+` ORDER BY name LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1), args...)
 	if err != nil {
 		return nil, 0, err
@@ -785,7 +808,8 @@ func (r *Repository) ListContacts(ctx context.Context, opts ListOpts) ([]models.
 
 func (r *Repository) GetContact(ctx context.Context, id string) (models.Contact, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at
+		SELECT id, account_id, account_name, name, title, email, phone, buyer_role, owner, is_primary, status, attrs, created_at, updated_at,
+		       COALESCE(code, '')
 		FROM crm_contacts WHERE id = $1
 	`, id)
 	return scanContact(row)
