@@ -332,7 +332,7 @@ func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int, scop
 	pattern := "%" + q + "%"
 	rows, err := r.db(ctx).Query(ctx, `
 		SELECT kind, id, label, extra, code FROM (
-			SELECT 'account' AS kind, id, name AS label, segment AS extra, COALESCE(code, '') AS code FROM crm_accounts WHERE (name ILIKE $1 OR segment ILIKE $1 OR code ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'account' AS kind, id, name AS label, segment AS extra, COALESCE(NULLIF(btrim(code), ''), ref, '') AS code FROM crm_accounts WHERE (name ILIKE $1 OR segment ILIKE $1 OR code ILIKE $1 OR ref ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
 			SELECT 'contact', id, name, email, COALESCE(code, '') FROM crm_contacts WHERE (name ILIKE $1 OR email ILIKE $1 OR code ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL

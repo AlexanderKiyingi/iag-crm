@@ -242,13 +242,16 @@ func (r *Repository) ConvertLead(ctx context.Context, leadID string, dealIn Deal
 		// waits here, then finds status 'converted' and stops.
 		var status string
 		var convertedDealID *string
+		var convertedDealCode string
 		if err := r.db(ctx).QueryRow(ctx,
-			`SELECT status, converted_deal_id::text FROM crm_leads WHERE id = $1 FOR UPDATE`, leadID).
-			Scan(&status, &convertedDealID); err != nil {
+			`SELECT status, converted_deal_id::text,
+			        COALESCE((SELECT d.code FROM crm_deals d WHERE d.id = crm_leads.converted_deal_id), '')
+			   FROM crm_leads WHERE id = $1 FOR UPDATE`, leadID).
+			Scan(&status, &convertedDealID, &convertedDealCode); err != nil {
 			return err
 		}
 		if strings.EqualFold(strings.TrimSpace(status), models.LeadStatusConverted) {
-			e := &LeadConvertedError{}
+			e := &LeadConvertedError{DealCode: convertedDealCode}
 			if convertedDealID != nil {
 				e.DealID = *convertedDealID
 			}

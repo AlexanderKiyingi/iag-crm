@@ -125,6 +125,41 @@ func TestIntegration_RecordNumbersResolveUnderTheSameChecks(t *testing.T) {
 	if len(hits) != 1 || hits[0]["id"] != first.id || hits[0]["code"] != first.code {
 		t.Fatalf("search by number = %v, want the one deal with code %s", hits, first.code)
 	}
+	// Accounts keep their party code and get a link number (ACCT-####);
+	// either resolves, and one without a party code links by the number.
+	var bare, coded string
+	if err := pool.QueryRow(ctx, `INSERT INTO crm_accounts (name, owner) VALUES ($1, $2) RETURNING id::text`, "Bare "+stamp, owner).Scan(&bare); err != nil {
+		t.Fatalf("insert bare account: %v", err)
+	}
+	if err := pool.QueryRow(ctx, `INSERT INTO crm_accounts (name, owner, code) VALUES ($1, $2, $3) RETURNING id::text`, "Coded "+stamp, owner, "CUS-N"+strings.ReplaceAll(stamp, ".", "")).Scan(&coded); err != nil {
+		t.Fatalf("insert coded account: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM crm_accounts WHERE id = ANY($1::uuid[])`, []string{bare, coded}) })
+	bareAcct, err := repo.GetAccount(ctx, bare)
+	if err != nil || !regexp.MustCompile(`^ACCT-[0-9]{4,}$`).MatchString(bareAcct.Ref) || bareAcct.Code != "" {
+		t.Fatalf("bare account ref=%q code=%q (%v), want ACCT-#### and no party code", bareAcct.Ref, bareAcct.Code, err)
+	}
+	codedAcct, _ := repo.GetAccount(ctx, coded)
+	acctRep := serve(owner, []string{"sales_rep"}, []string{"accounts.read"})
+	for number, want := range map[string]string{bareAcct.Ref: bare, codedAcct.Code: coded, codedAcct.Ref: coded} {
+		code, body := get(acctRep, "/resolve/account/"+number)
+		var got struct{ ID string }
+		_ = json.Unmarshal([]byte(body), &got)
+		if code != http.StatusOK || got.ID != want {
+			t.Fatalf("resolve account %s: %d %s, want %s", number, code, body, want)
+		}
+	}
+
+	// A quote on the deal carries the deal's number for its "Open deal" link.
+	q, err := repo.CreateQuote(ctx, store.QuoteInput{DealID: first.id, AccountID: coded, Currency: "USD", Total: 100, Owner: owner})
+	if err != nil {
+		t.Fatalf("create quote: %v", err)
+	}
+	t.Cleanup(func() { _, _ = pool.Exec(context.Background(), `DELETE FROM crm_quotes WHERE id = $1`, q.ID) })
+	if got, err := repo.GetQuote(ctx, q.ID); err != nil || got.DealCode != first.code {
+		t.Fatalf("quote deal_code = %q (%v), want %s", got.DealCode, err, first.code)
+	}
+
 	// Unknown numbers and kinds are 404.
 	for _, p := range []string{"/resolve/deal/DEAL-99999999", "/resolve/widget/" + first.code} {
 		if code, body := get(ownerRep, p); code != http.StatusNotFound {

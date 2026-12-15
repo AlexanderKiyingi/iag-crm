@@ -180,7 +180,8 @@ func TestIntegration_ConvertLeadTwiceIs409(t *testing.T) {
 		t.Fatalf("first convert: %d %s", code, body)
 	}
 	var deal struct {
-		ID string `json:"id"`
+		ID   string `json:"id"`
+		Code string `json:"code"`
 	}
 	_ = json.Unmarshal([]byte(body), &deal)
 
@@ -188,7 +189,11 @@ func TestIntegration_ConvertLeadTwiceIs409(t *testing.T) {
 	if code != http.StatusConflict {
 		t.Fatalf("second convert: %d %s, want 409", code, body)
 	}
-	want := `{"deal_id":"` + deal.ID + `","error":{"code":"CONFLICT","message":"lead already converted"}}`
+	if deal.Code == "" {
+		t.Fatalf("converted deal has no number: %s", body)
+	}
+	// deal_code lets the app link the existing deal by its number.
+	want := `{"deal_code":"` + deal.Code + `","deal_id":"` + deal.ID + `","error":{"code":"CONFLICT","message":"lead already converted"}}`
 	if body != want {
 		t.Fatalf("409 body:\n got %s\nwant %s", body, want)
 	}

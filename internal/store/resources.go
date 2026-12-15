@@ -993,8 +993,10 @@ func (r *Repository) fillQuoteLinks(ctx context.Context, items []models.Quote) {
 		}
 	}
 	deals, _ := r.linkNames(ctx, "crm_deals", dealIDs)
+	codes, _ := r.linkCodes(ctx, "crm_deals", dealIDs)
 	for i := range items {
 		items[i].DealName = deals[items[i].DealID]
+		items[i].DealCode = codes[items[i].DealID]
 	}
 }
 

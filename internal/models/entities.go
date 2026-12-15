@@ -34,6 +34,8 @@ type Account struct {
 	ID                 string    `json:"id"`
 	// Code is the human-readable party code (CUS-0001), distinct from the uuid id.
 	Code               string    `json:"code,omitempty"`
+	// Ref is the link number (ACCT-0001), for accounts with no party code.
+	Ref                string    `json:"ref,omitempty"`
 	Name               string    `json:"name"`
 	Type               string    `json:"type"`
 	Country            string    `json:"country"`
@@ -223,6 +225,7 @@ type Quote struct {
 	Account      string          `json:"account"`
 	DealID       string          `json:"deal_id,omitempty"`
 	DealName     string          `json:"deal_name,omitempty"`
+	DealCode     string          `json:"deal_code,omitempty"`
 	Template     string          `json:"template"`
 	Currency     string          `json:"currency"`
 	Incoterms    string          `json:"incoterms"`
