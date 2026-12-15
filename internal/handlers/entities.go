@@ -535,6 +535,9 @@ func (h *API) PatchQuote(c *gin.Context) {
 		badRequest(c, "invalid body")
 		return
 	}
+	if !h.guardQuoteApproval(c, c.Param("id"), patch) {
+		return
+	}
 	item, err := h.Repo.PatchQuote(c.Request.Context(), c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
