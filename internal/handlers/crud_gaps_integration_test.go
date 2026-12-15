@@ -96,6 +96,10 @@ func TestIntegration_DeleteAccountIs409WhileReferenced(t *testing.T) {
 		t.Fatalf("create contact: %v", err)
 	}
 
+	acctLabel := e.repo.AuditLabel(ctx, "account", acct.ID)
+	if acctLabel == "" || strings.Contains(acctLabel, acct.ID) {
+		t.Fatalf("account label = %q, want its name, not its id", acctLabel)
+	}
 	code, body := e.call(http.MethodDelete, "/accounts/"+acct.ID, "")
 	if code != http.StatusConflict {
 		t.Fatalf("delete referenced account: %d %s, want 409", code, body)
@@ -104,7 +108,7 @@ func TestIntegration_DeleteAccountIs409WhileReferenced(t *testing.T) {
 	if body != want {
 		t.Fatalf("409 body:\n got %s\nwant %s", body, want)
 	}
-	if e.audited("AccountDeleted", store.AuditDetail("account", acct.ID, "deleted")) {
+	if e.audited("AccountDeleted", store.AuditDetail("account", acctLabel, "deleted")) {
 		t.Fatalf("a refused delete was audited as done")
 	}
 
@@ -114,7 +118,7 @@ func TestIntegration_DeleteAccountIs409WhileReferenced(t *testing.T) {
 	if code, body := e.call(http.MethodDelete, "/accounts/"+acct.ID, ""); code != http.StatusNoContent {
 		t.Fatalf("delete freed account: %d %s", code, body)
 	}
-	if !e.audited("AccountDeleted", store.AuditDetail("account", acct.ID, "deleted")) {
+	if !e.audited("AccountDeleted", store.AuditDetail("account", acctLabel, "deleted")) {
 		t.Fatalf("account delete not audited")
 	}
 	for _, path := range []string{"/accounts/" + acct.ID, "/accounts/" + missingID, "/accounts/not-a-uuid"} {
@@ -141,15 +145,15 @@ func TestIntegration_EntityDeletesAreAuditedAnd404WhenUnknown(t *testing.T) {
 	if err != nil {
 		t.Fatalf("create activity: %v", err)
 	}
-	for _, c := range []struct{ path, action, kind, id string }{
-		{"/deals/", "DealDeleted", "deal", deal.ID},
-		{"/leads/", "LeadDeleted", "lead", lead.ID},
-		{"/activities/", "ActivityDeleted", "activity", act.ID},
+	for _, c := range []struct{ path, action, kind, id, label string }{
+		{"/deals/", "DealDeleted", "deal", deal.ID, "Audit deal"},
+		{"/leads/", "LeadDeleted", "lead", lead.ID, "Audit lead"},
+		{"/activities/", "ActivityDeleted", "activity", act.ID, "Audit activity"},
 	} {
 		if code, body := e.call(http.MethodDelete, c.path+c.id, ""); code != http.StatusNoContent {
 			t.Fatalf("DELETE %s%s: %d %s", c.path, c.id, code, body)
 		}
-		if !e.audited(c.action, store.AuditDetail(c.kind, c.id, "deleted")) {
+		if !e.audited(c.action, store.AuditDetail(c.kind, c.label, "deleted")) {
 			t.Errorf("%s not audited", c.action)
 		}
 		for _, id := range []string{c.id, missingID, "not-a-uuid"} {
@@ -219,7 +223,7 @@ func TestIntegration_PatchActivityReturnsTheUpdatedRow(t *testing.T) {
 	if attrs, _ := got["attrs"].(map[string]any); attrs["outcome"] != "Interested" {
 		t.Fatalf("attrs not in response: %s", body)
 	}
-	if !e.audited("ActivityUpdated", store.AuditDetail("activity", act.ID, "updated")) {
+	if !e.audited("ActivityUpdated", store.AuditDetail("activity", "Followed up", "updated")) {
 		t.Fatalf("activity update not audited")
 	}
 	for _, c := range []struct {
@@ -276,7 +280,7 @@ func TestIntegration_SalesTargetWritesAreAudited(t *testing.T) {
 	for _, c := range []struct{ action, verb string }{
 		{"SalesTargetCreated", "created"}, {"SalesTargetUpdated", "updated"}, {"SalesTargetDeleted", "deleted"},
 	} {
-		if !e.audited(c.action, store.AuditDetail("sales_target", st.ID, c.verb)) {
+		if !e.audited(c.action, store.AuditDetail("sales_target", "Q1 quota", c.verb)) {
 			t.Errorf("%s not audited", c.action)
 		}
 	}

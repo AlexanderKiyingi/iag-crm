@@ -615,6 +615,7 @@ func (r *Repository) MergeAccounts(ctx context.Context, in MergeInput) (MergeRes
 			WHERE COALESCE(btrim(d.code), '') <> '' ORDER BY u.ord LIMIT 1`, from).Scan(&code); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("load duplicate code: %w", err)
 		}
+		fromLabels := r.AuditLabels(ctx, "account", from) // before the rows are gone
 		if _, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_accounts WHERE id = ANY($1::uuid[])`, from); err != nil {
 			return fmt.Errorf("delete merged accounts: %w", err)
 		}
@@ -631,7 +632,7 @@ func (r *Repository) MergeAccounts(ctx context.Context, in MergeInput) (MergeRes
 		if _, err := r.db(ctx).Exec(ctx, `UPDATE crm_accounts SET updated_at = NOW() WHERE id = $1`, survivor); err != nil {
 			return err
 		}
-		_, err = r.AppendAudit(ctx, "AccountsMerged", mergeAuditDetail("account", survivor, from, res), in.Actor)
+		_, err = r.AppendAudit(ctx, "AccountsMerged", mergeAuditDetail("account", r.AuditLabel(ctx, "account", survivor), fromLabels, res), in.Actor)
 		return err
 	})
 	if err != nil {
@@ -703,13 +704,14 @@ func (r *Repository) MergeContacts(ctx context.Context, in MergeInput) (MergeRes
 			return err
 		}
 		res.Moved["external_refs"] = n
+		fromLabels := r.AuditLabels(ctx, "contact", from) // before the rows are gone
 		if _, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_contacts WHERE id = ANY($1::uuid[])`, from); err != nil {
 			return fmt.Errorf("delete merged contacts: %w", err)
 		}
 		if _, err := r.db(ctx).Exec(ctx, `UPDATE crm_contacts SET updated_at = NOW() WHERE id = $1`, survivor); err != nil {
 			return err
 		}
-		_, err = r.AppendAudit(ctx, "ContactsMerged", mergeAuditDetail("contact", survivor, from, res), in.Actor)
+		_, err = r.AppendAudit(ctx, "ContactsMerged", mergeAuditDetail("contact", r.AuditLabel(ctx, "contact", survivor), fromLabels, res), in.Actor)
 		return err
 	})
 	if err != nil {
@@ -718,7 +720,8 @@ func (r *Repository) MergeContacts(ctx context.Context, in MergeInput) (MergeRes
 	return res, nil
 }
 
-// mergeAuditDetail is the human-readable audit line for a merge.
+// mergeAuditDetail is the human-readable audit line for a merge. survivor
+// and from are labels (AuditLabel), not ids.
 func mergeAuditDetail(entity, survivor string, from []string, res MergeResult) string {
 	keys := make([]string, 0, len(res.Moved))
 	for k, v := range res.Moved {

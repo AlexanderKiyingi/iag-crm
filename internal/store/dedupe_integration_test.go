@@ -198,8 +198,9 @@ func TestIntegration_MergeAccountsRepointsEverything(t *testing.T) {
 	if acct.Email != "ops@acme.ug" || acct.Phone != "0772000111" || acct.Country != "UG" || acct.CreditLimit != 5000 || acct.Code != "CUS-0042" {
 		t.Errorf("blank survivor fields not filled from the first duplicate: %+v (filled %v)", acct, res.Filled)
 	}
-	if n := f.count(`SELECT COUNT(*)::int FROM crm_audit_entries WHERE action = 'AccountsMerged' AND detail LIKE '%' || $1 || '%' AND user_name = 'tester'`, survivor); n != 1 {
-		t.Error("no audit entry for the merge")
+	// The audit line names the survivor; it never carries the uuid.
+	if n := f.count(`SELECT COUNT(*)::int FROM crm_audit_entries WHERE action = 'AccountsMerged' AND detail LIKE '%' || $1 || '%' AND detail NOT LIKE '%' || $2 || '%' AND user_name = 'tester'`, acct.Name, survivor); n != 1 {
+		t.Error("no audit entry for the merge naming the survivor")
 	}
 }
 

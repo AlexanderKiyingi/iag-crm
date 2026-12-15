@@ -501,7 +501,7 @@ func scanTicket(row pgx.Row) (models.Ticket, error) {
 	err := row.Scan(
 		&t.ID, &accountID, &t.Account, &contactID, &outletRef, &dealID, &t.Subject, &t.Type,
 		&t.Priority, &t.Channel, &t.Status, &t.Owner, &t.Description, &dmsClaimRef, &occurredAt, &sla,
-		&resolvedAt, &t.Resolution, &attrs, &t.CreatedAt, &t.UpdatedAt,
+		&resolvedAt, &t.Resolution, &attrs, &t.CreatedAt, &t.UpdatedAt, &t.Ref,
 	)
 	if err != nil {
 		return t, err
@@ -552,7 +552,8 @@ func (r *Repository) ListTickets(ctx context.Context, opts ListOpts) ([]models.T
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
 		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
-		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
+		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at,
+		       COALESCE(ref, '')
 		FROM crm_tickets WHERE `+whereSQL+` ORDER BY created_at DESC LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1), args...)
 	if err != nil {
 		return nil, 0, err
@@ -631,19 +632,32 @@ func (r *Repository) CreateTicket(ctx context.Context, in TicketInput) (models.T
 		occurredAt = &now
 	}
 	sla := occurredAt.Add(models.SLAFor(in.Priority))
-	_, err = r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_tickets (id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type,
-			priority, channel, status, owner, description, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
-	`, id, accountID, accountName, nullStr(contactID), nullStr(in.OutletRef), nullStr(dealID),
-		in.Subject, in.Type, in.Priority, in.Channel, status, in.Owner, in.Description, occurredAt, sla,
-		in.ResolvedAt, in.Resolution, encodeAttrs(in.Attrs), now)
-	if err != nil {
-		return models.Ticket{}, err
+	// Every case gets a CASE-#### number so people never see its uuid. Two
+	// cases created at once can mint the same number; ref is UNIQUE, so the
+	// loser takes the next one.
+	for attempt := 1; ; attempt++ {
+		ref, err := r.nextCaseRef(ctx)
+		if err != nil {
+			return models.Ticket{}, err
+		}
+		_, err = r.db(ctx).Exec(ctx, `
+			INSERT INTO crm_tickets (id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type,
+				priority, channel, status, owner, description, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at, ref)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19,$20)
+		`, id, accountID, accountName, nullStr(contactID), nullStr(in.OutletRef), nullStr(dealID),
+			in.Subject, in.Type, in.Priority, in.Channel, status, in.Owner, in.Description, occurredAt, sla,
+			in.ResolvedAt, in.Resolution, encodeAttrs(in.Attrs), now, ref)
+		if err == nil {
+			break
+		}
+		if !isRefClash(err) || attempt >= quoteRefAttempts {
+			return models.Ticket{}, err
+		}
 	}
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
-		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
+		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at,
+		       COALESCE(ref, '')
 		FROM crm_tickets WHERE id = $1
 	`, id)
 	return r.ticketWithLinks(ctx, row)
@@ -652,7 +666,8 @@ func (r *Repository) CreateTicket(ctx context.Context, in TicketInput) (models.T
 func (r *Repository) GetTicket(ctx context.Context, id string) (models.Ticket, error) {
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
-		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
+		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at,
+		       COALESCE(ref, '')
 		FROM crm_tickets WHERE id = $1
 	`, id)
 	return r.ticketWithLinks(ctx, row)
@@ -746,7 +761,8 @@ func (r *Repository) PatchTicket(ctx context.Context, id string, patch map[strin
 	}
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
-		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
+		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at,
+		       COALESCE(ref, '')
 		FROM crm_tickets WHERE id = $1
 	`, id)
 	return r.ticketWithLinks(ctx, row)

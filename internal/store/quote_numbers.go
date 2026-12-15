@@ -31,6 +31,25 @@ func (r *Repository) nextQuoteRef(ctx context.Context) (string, error) {
 	return fmt.Sprintf("QT-%04d", max+1), nil
 }
 
+// nextCaseRef mints the next CASE-#### number across every case.
+func (r *Repository) nextCaseRef(ctx context.Context) (string, error) {
+	var max int
+	err := r.db(ctx).QueryRow(ctx, `
+		SELECT COALESCE(MAX(
+			NULLIF(regexp_replace(ref, '[^0-9]', '', 'g'), '')::int
+		), 0)
+		FROM crm_tickets
+		WHERE ref ~* '^CASE-[0-9]+$'
+	`).Scan(&max)
+	if err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("CASE-%04d", max+1), nil
+}
+
+// isRefClash reports a unique violation on a quote or case number.
+func isRefClash(err error) bool { return isQuoteRefClash(err) }
+
 // isQuoteRefClash reports a unique violation on the quote number.
 func isQuoteRefClash(err error) bool {
 	var pgErr *pgconn.PgError

@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 
@@ -69,7 +70,7 @@ func (h *API) CreateAccount(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create account failed")
 		return
 	}
-	h.recordAudit(c, "AccountCreated", store.AuditDetail("account", item.ID, "created"))
+	h.recordAudit(c, "AccountCreated", store.AuditDetail("account", h.auditLabel(c, "account", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -104,7 +105,7 @@ func (h *API) PatchAccount(c *gin.Context) {
 			}, item.ID)
 		}
 	}
-	h.recordAudit(c, "AccountUpdated", store.AuditDetail("account", item.ID, "updated"))
+	h.recordAudit(c, "AccountUpdated", store.AuditDetail("account", h.auditLabel(c, "account", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -112,6 +113,7 @@ func (h *API) DeleteAccount(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_accounts") {
 		return
 	}
+	label := h.auditLabel(c, "account", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteAccount(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete account failed")
 		return
@@ -120,7 +122,7 @@ func (h *API) DeleteAccount(c *gin.Context) {
 		h.Events.PublishCommercial(c.Request.Context(), events.TypeAccountDeleted,
 			map[string]any{"account_id": c.Param("id")}, c.Param("id"))
 	}
-	h.recordAudit(c, "AccountDeleted", store.AuditDetail("account", c.Param("id"), "deleted"))
+	h.recordAudit(c, "AccountDeleted", store.AuditDetail("account", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -184,7 +186,7 @@ func (h *API) CreateContact(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create contact failed")
 		return
 	}
-	h.recordAudit(c, "ContactCreated", store.AuditDetail("contact", item.ID, "created"))
+	h.recordAudit(c, "ContactCreated", store.AuditDetail("contact", h.auditLabel(c, "contact", item.ID), "created"))
 	// An inactive contact is one the operator has asked us to stop working; it
 	// should not be dropped into a journey on the way in.
 	if item.Status != models.ContactStatusInactive {
@@ -218,7 +220,7 @@ func (h *API) PatchContact(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update contact failed")
 		return
 	}
-	h.recordAudit(c, "ContactUpdated", store.AuditDetail("contact", item.ID, "updated"))
+	h.recordAudit(c, "ContactUpdated", store.AuditDetail("contact", h.auditLabel(c, "contact", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -270,7 +272,7 @@ func (h *API) CreateLead(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create lead failed")
 		return
 	}
-	h.recordAudit(c, "LeadCreated", store.AuditDetail("lead", item.ID, "created"))
+	h.recordAudit(c, "LeadCreated", store.AuditDetail("lead", h.auditLabel(c, "lead", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -298,7 +300,7 @@ func (h *API) PatchLead(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update lead failed")
 		return
 	}
-	h.recordAudit(c, "LeadUpdated", store.AuditDetail("lead", item.ID, "updated"))
+	h.recordAudit(c, "LeadUpdated", store.AuditDetail("lead", h.auditLabel(c, "lead", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -334,7 +336,7 @@ func (h *API) ConvertLead(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "convert lead failed")
 		return
 	}
-	h.recordAudit(c, "LeadConverted", store.AuditDetail("lead", c.Param("id"), "converted to deal "+item.ID))
+	h.recordAudit(c, "LeadConverted", fmt.Sprintf("converted lead %q to deal %q", h.auditLabel(c, "lead", c.Param("id")), h.auditLabel(c, "deal", item.ID)))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -388,7 +390,7 @@ func (h *API) CreateDeal(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create deal failed")
 		return
 	}
-	h.recordAudit(c, "DealCreated", store.AuditDetail("deal", item.ID, "created"))
+	h.recordAudit(c, "DealCreated", store.AuditDetail("deal", h.auditLabel(c, "deal", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -435,7 +437,7 @@ func (h *API) PatchDeal(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update deal failed")
 		return
 	}
-	h.recordAudit(c, "DealUpdated", store.AuditDetail("deal", item.ID, "updated"))
+	h.recordAudit(c, "DealUpdated", store.AuditDetail("deal", h.auditLabel(c, "deal", item.ID), "updated"))
 	if item.Stage == models.DealStageWon {
 		item = h.finalizeDealWon(c, item)
 	}
@@ -481,7 +483,7 @@ func (h *API) SetDealStage(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update stage failed")
 		return
 	}
-	h.recordAudit(c, "DealStageChanged", store.AuditDetail("deal", item.ID, "stage="+in.Stage))
+	h.recordAudit(c, "DealStageChanged", store.AuditDetail("deal", h.auditLabel(c, "deal", item.ID), "stage="+in.Stage))
 	if item.Stage == models.DealStageWon {
 		item = h.finalizeDealWon(c, item)
 	}
@@ -568,7 +570,7 @@ func (h *API) PatchQuote(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update quote failed")
 		return
 	}
-	h.recordAudit(c, "QuoteUpdated", store.AuditDetail("quote", item.ID, "updated"))
+	h.recordAudit(c, "QuoteUpdated", store.AuditDetail("quote", h.auditLabel(c, "quote", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -596,7 +598,7 @@ func (h *API) CreateActivity(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create activity failed")
 		return
 	}
-	h.recordAudit(c, "ActivityCreated", store.AuditDetail("activity", item.ID, "created"))
+	h.recordAudit(c, "ActivityCreated", store.AuditDetail("activity", h.auditLabel(c, "activity", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -673,7 +675,7 @@ func (h *API) CreateTicket(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create ticket failed")
 		return
 	}
-	h.recordAudit(c, "TicketCreated", store.AuditDetail("ticket", item.ID, "created"))
+	h.recordAudit(c, "TicketCreated", store.AuditDetail("ticket", h.auditLabel(c, "ticket", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -705,7 +707,7 @@ func (h *API) PatchTicket(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update ticket failed")
 		return
 	}
-	h.recordAudit(c, "TicketUpdated", store.AuditDetail("ticket", item.ID, "updated"))
+	h.recordAudit(c, "TicketUpdated", store.AuditDetail("ticket", h.auditLabel(c, "ticket", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -808,7 +810,7 @@ func (h *API) PatchCampaign(c *gin.Context) {
 			}, item.ID)
 		})
 	}
-	h.recordAudit(c, "CampaignUpdated", store.AuditDetail("campaign", item.ID, "updated"))
+	h.recordAudit(c, "CampaignUpdated", store.AuditDetail("campaign", h.auditLabel(c, "campaign", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -816,11 +818,12 @@ func (h *API) DeleteDeal(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_deals") {
 		return
 	}
+	label := h.auditLabel(c, "deal", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteDeal(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete deal failed")
 		return
 	}
-	h.recordAudit(c, "DealDeleted", store.AuditDetail("deal", c.Param("id"), "deleted"))
+	h.recordAudit(c, "DealDeleted", store.AuditDetail("deal", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -828,11 +831,12 @@ func (h *API) DeleteLead(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_leads") {
 		return
 	}
+	label := h.auditLabel(c, "lead", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteLead(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete lead failed")
 		return
 	}
-	h.recordAudit(c, "LeadDeleted", store.AuditDetail("lead", c.Param("id"), "deleted"))
+	h.recordAudit(c, "LeadDeleted", store.AuditDetail("lead", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -840,11 +844,12 @@ func (h *API) DeleteQuote(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_quotes") {
 		return
 	}
+	label := h.auditLabel(c, "quote", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteQuote(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete quote failed")
 		return
 	}
-	h.recordAudit(c, "QuoteDeleted", store.AuditDetail("quote", c.Param("id"), "deleted"))
+	h.recordAudit(c, "QuoteDeleted", store.AuditDetail("quote", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -852,11 +857,12 @@ func (h *API) DeleteTicket(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_tickets") {
 		return
 	}
+	label := h.auditLabel(c, "ticket", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteTicket(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete ticket failed")
 		return
 	}
-	h.recordAudit(c, "TicketDeleted", store.AuditDetail("ticket", c.Param("id"), "deleted"))
+	h.recordAudit(c, "TicketDeleted", store.AuditDetail("ticket", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -864,11 +870,12 @@ func (h *API) DeleteCampaign(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_campaigns") {
 		return
 	}
+	label := h.auditLabel(c, "campaign", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteCampaign(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete campaign failed")
 		return
 	}
-	h.recordAudit(c, "CampaignDeleted", store.AuditDetail("campaign", c.Param("id"), "deleted"))
+	h.recordAudit(c, "CampaignDeleted", store.AuditDetail("campaign", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -897,7 +904,7 @@ func (h *API) PatchActivity(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update activity failed")
 		return
 	}
-	h.recordAudit(c, "ActivityUpdated", store.AuditDetail("activity", item.ID, "updated"))
+	h.recordAudit(c, "ActivityUpdated", store.AuditDetail("activity", h.auditLabel(c, "activity", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -905,11 +912,12 @@ func (h *API) DeleteActivity(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_activities") {
 		return
 	}
+	label := h.auditLabel(c, "activity", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteActivity(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete activity failed")
 		return
 	}
-	h.recordAudit(c, "ActivityDeleted", store.AuditDetail("activity", c.Param("id"), "deleted"))
+	h.recordAudit(c, "ActivityDeleted", store.AuditDetail("activity", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 

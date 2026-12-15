@@ -45,7 +45,7 @@ func (h *API) MarkDealWon(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "mark won failed")
 		return
 	}
-	h.recordAudit(c, "DealWon", store.AuditDetail("deal", item.ID, "marked won"))
+	h.recordAudit(c, "DealWon", store.AuditDetail("deal", h.auditLabel(c, "deal", item.ID), "marked won"))
 	item = h.finalizeDealWon(c, item)
 	c.JSON(http.StatusOK, item)
 }
@@ -95,7 +95,7 @@ func (h *API) SendQuote(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "send quote failed")
 		return
 	}
-	h.recordAudit(c, "QuoteSent", store.AuditDetail("quote", item.ID, "sent"))
+	h.recordAudit(c, "QuoteSent", store.AuditDetail("quote", h.auditLabel(c, "quote", item.ID), "sent"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -112,7 +112,7 @@ func (h *API) SignQuote(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "sign quote failed")
 		return
 	}
-	h.recordAudit(c, "QuoteSigned", store.AuditDetail("quote", item.ID, "signed"))
+	h.recordAudit(c, "QuoteSigned", store.AuditDetail("quote", h.auditLabel(c, "quote", item.ID), "signed"))
 	arRef, arErr := commerce.BookQuoteAR(c.Request.Context(), h.Finance, h.Repo, h.Users, item)
 	if arErr != nil {
 		slog.Warn("quote signed finance ar", "quote", item.ID, "err", arErr)
@@ -159,11 +159,12 @@ func (h *API) DeleteContact(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_contacts") {
 		return
 	}
+	label := h.auditLabel(c, "contact", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteContact(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete contact failed")
 		return
 	}
-	h.recordAudit(c, "ContactDeleted", store.AuditDetail("contact", c.Param("id"), "deleted"))
+	h.recordAudit(c, "ContactDeleted", store.AuditDetail("contact", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
