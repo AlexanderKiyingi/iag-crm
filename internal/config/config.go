@@ -27,6 +27,9 @@ type Config struct {
 	PublicAPIURL              string
 	UsersAPIURL               string
 	FinanceAPIURL             string
+	// FinanceBaseCurrency is the currency finance's item prices are in
+	// (finance's BASE_CURRENCY), so quote prices are compared like for like.
+	FinanceBaseCurrency       string
 	ProcurementAPIURL         string
 	DMSAPIURL                 string
 	ContractsAPIURL           string
@@ -80,6 +83,7 @@ func Load() (Config, error) {
 		PublicAPIURL:              publicAPI,
 		UsersAPIURL:               usersAPIURL(publicAPI, envOr("USERS_API_URL", "")),
 		FinanceAPIURL:             financeAPIURL(publicAPI, envOr("FINANCE_API_URL", "")),
+		FinanceBaseCurrency:       strings.ToUpper(strings.TrimSpace(envOr("FINANCE_BASE_CURRENCY", "UGX"))),
 		ProcurementAPIURL:         procurementAPIURL(publicAPI, envOr("PROCUREMENT_API_URL", "")),
 		DMSAPIURL:                 dmsAPIURL(publicAPI, envOr("DMS_API_URL", "")),
 		ContractsAPIURL:           contractsAPIURL(publicAPI, envOr("CONTRACTS_API_URL", "")),

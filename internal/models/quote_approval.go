@@ -58,6 +58,22 @@ func listEntryFor(line QuoteLineItem, currency string, list []PriceListEntry) (P
 	return PriceListEntry{}, false
 }
 
+// LineCodeOnPriceList reports whether a line names a product code (lot_ref)
+// that the list carries, in any currency. A line with no code is free text
+// and is never priced from a list by code.
+func LineCodeOnPriceList(line QuoteLineItem, list []PriceListEntry) bool {
+	sku := strings.ToLower(strings.TrimSpace(line.LotRef))
+	if sku == "" {
+		return true
+	}
+	for _, p := range list {
+		if strings.ToLower(strings.TrimSpace(p.SKU)) == sku {
+			return true
+		}
+	}
+	return false
+}
+
 // QuoteMaxDiscountPct is the deepest discount below list price across the
 // lines, in percent rounded to one decimal; 0 when no line is under list or
 // on the list at all.

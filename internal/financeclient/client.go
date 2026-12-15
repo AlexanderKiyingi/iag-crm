@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -175,6 +176,85 @@ func (c *Client) ListInvoices(ctx context.Context, limit, offset int) ([]map[str
 		return out.Items, nil
 	}
 	return out.Data, nil
+}
+
+// Product is one of finance's inventory items as the CRM sells it: the code
+// quote lines carry (as lot_ref), its name and unit, and the sales price in
+// finance's base currency.
+type Product struct {
+	ID          string  `json:"id"`
+	Code        string  `json:"code"`
+	Name        string  `json:"name"`
+	Unit        string  `json:"unit,omitempty"`
+	Description string  `json:"description,omitempty"`
+	Price       float64 `json:"price"`
+	Currency    string  `json:"currency,omitempty"`
+	Status      string  `json:"status"`
+	Active      bool    `json:"active"`
+}
+
+// ListProducts reads finance's inventory items (GET /v1/app/inventory/
+// inventory-items), the stand-in for finance's product list until it has a
+// dedicated one. Items without a code are skipped: quote lines and the
+// discount check match on the code.
+func (c *Client) ListProducts(ctx context.Context, currency string) ([]Product, error) {
+	if !c.Enabled() {
+		return nil, fmt.Errorf("finance client not configured")
+	}
+	var out struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := c.getJSON(ctx, "/v1/app/inventory/inventory-items?limit=1000", &out); err != nil {
+		return nil, err
+	}
+	products := make([]Product, 0, len(out.Items))
+	for _, it := range out.Items {
+		p := Product{
+			ID:          anyString(it["id"]),
+			Code:        anyString(it["code"]),
+			Name:        anyString(it["name"]),
+			Unit:        anyString(it["unit"]),
+			Description: anyString(it["description"]),
+			Price:       anyFloat(it["salesPrice"]),
+			Currency:    currency,
+			Status:      anyString(it["status"]),
+		}
+		if p.Code == "" {
+			continue
+		}
+		// Finance's item statuses are Draft, Active, Pending, Approved, Paid,
+		// Complete and Inactive; only Draft and Inactive are not for sale.
+		switch strings.ToLower(p.Status) {
+		case "draft", "inactive":
+		default:
+			p.Active = true
+		}
+		products = append(products, p)
+	}
+	return products, nil
+}
+
+func anyString(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(t)
+	default:
+		return strings.TrimSpace(fmt.Sprint(t))
+	}
+}
+
+func anyFloat(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(strings.ReplaceAll(t, ",", "")), 64)
+		return f
+	default:
+		return 0
+	}
 }
 
 // GetInvoice reads a single billing invoice by id.

@@ -45,6 +45,30 @@ func (h *API) FinanceInvoiceGet(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
+// FinanceProductsList answers GET /v1/finance/products: finance's inventory
+// items, which the CRM sells from (Products page, quote line picker). Read
+// only; finance owns them. connected is false when no finance address is
+// configured, so the app can say so instead of showing an empty list.
+func (h *API) FinanceProductsList(c *gin.Context) {
+	if h.Finance == nil || !h.Finance.Enabled() {
+		c.JSON(http.StatusOK, gin.H{"data": []any{}, "connected": false})
+		return
+	}
+	items, err := h.Finance.ListProducts(c.Request.Context(), h.financeCurrency())
+	if err != nil {
+		apierr.JSONStatus(c, http.StatusBadGateway, "finance products unavailable")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"data": items, "connected": true})
+}
+
+func (h *API) financeCurrency() string {
+	if h.Cfg.FinanceBaseCurrency != "" {
+		return h.Cfg.FinanceBaseCurrency
+	}
+	return "UGX"
+}
+
 func (h *API) ProcurementVendorsList(c *gin.Context) {
 	if h.Procurement == nil || !h.Procurement.Enabled() {
 		emptyList(c)
