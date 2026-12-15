@@ -117,6 +117,14 @@ func TestIntegration_RecordNumbersResolveUnderTheSameChecks(t *testing.T) {
 	if code, body := get(serve(owner, []string{"sales_rep"}, []string{"quotes.read"}), "/resolve/deal/"+first.code); code != http.StatusForbidden {
 		t.Fatalf("no deals.read: %d %s, want 403", code, body)
 	}
+	// Search finds the deal by its number and hands the number back for links.
+	hits, err := repo.GlobalSearch(ctx, first.code, 10, owner)
+	if err != nil {
+		t.Fatalf("search: %v", err)
+	}
+	if len(hits) != 1 || hits[0]["id"] != first.id || hits[0]["code"] != first.code {
+		t.Fatalf("search by number = %v, want the one deal with code %s", hits, first.code)
+	}
 	// Unknown numbers and kinds are 404.
 	for _, p := range []string{"/resolve/deal/DEAL-99999999", "/resolve/widget/" + first.code} {
 		if code, body := get(ownerRep, p); code != http.StatusNotFound {

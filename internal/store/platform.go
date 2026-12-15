@@ -331,16 +331,16 @@ func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int, scop
 	}
 	pattern := "%" + q + "%"
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT kind, id, label, extra FROM (
-			SELECT 'account' AS kind, id, name AS label, segment AS extra FROM crm_accounts WHERE (name ILIKE $1 OR segment ILIKE $1) AND ($3 = '' OR owner = $3)
+		SELECT kind, id, label, extra, code FROM (
+			SELECT 'account' AS kind, id, name AS label, segment AS extra, COALESCE(code, '') AS code FROM crm_accounts WHERE (name ILIKE $1 OR segment ILIKE $1 OR code ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'contact', id, name, email FROM crm_contacts WHERE (name ILIKE $1 OR email ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'contact', id, name, email, COALESCE(code, '') FROM crm_contacts WHERE (name ILIKE $1 OR email ILIKE $1 OR code ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'deal', id, name, account_name FROM crm_deals WHERE (name ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'deal', id, name, account_name, COALESCE(code, '') FROM crm_deals WHERE (name ILIKE $1 OR account_name ILIKE $1 OR code ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'lead', id, name, company FROM crm_leads WHERE (name ILIKE $1 OR company ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'lead', id, name, company, COALESCE(code, '') FROM crm_leads WHERE (name ILIKE $1 OR company ILIKE $1 OR code ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'quote', id, ref, account_name FROM crm_quotes WHERE (ref ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'quote', id, ref, account_name, COALESCE(ref, '') FROM crm_quotes WHERE (ref ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
 		) hits ORDER BY label LIMIT $2
 	`, pattern, limit, scope)
 	if err != nil {
@@ -349,11 +349,11 @@ func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int, scop
 	defer rows.Close()
 	var out []map[string]any
 	for rows.Next() {
-		var kind, id, label, extra string
-		if err := rows.Scan(&kind, &id, &label, &extra); err != nil {
+		var kind, id, label, extra, code string
+		if err := rows.Scan(&kind, &id, &label, &extra, &code); err != nil {
 			return nil, err
 		}
-		out = append(out, map[string]any{"kind": kind, "id": id, "label": label, "extra": extra})
+		out = append(out, map[string]any{"kind": kind, "id": id, "label": label, "extra": extra, "code": code})
 	}
 	return out, rows.Err()
 }
