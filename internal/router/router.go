@@ -303,6 +303,9 @@ func registerIntelligenceRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 func registerAuditRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/audit", auth.RequirePerm("audit.read"), api.ListAudit)
 	v1.POST("/audit", auth.RequirePerm("audit.create"), api.AppendAuditEntry)
+	// Errors the frontend hides from its users. Open to anyone who can read
+	// any CRM record; the action is fixed to frontend.error (handlers/client_errors.go).
+	v1.POST("/audit/client-errors", auth.RequireAnyPerm("accounts.read", "contacts.read", "leads.read", "deals.read", "quotes.read", "activities.read", "tickets.read"), api.AppendClientError)
 	v1.GET("/audit/:id", auth.RequirePerm("audit.read"), api.GetAuditEntry)
 }
 
