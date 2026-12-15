@@ -90,6 +90,10 @@ func registerDashboardRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/overview", auth.RequirePerm("accounts.read"), api.Overview)
 	v1.GET("/pipeline/board", auth.RequirePerm("deals.read"), api.PipelineBoard)
 	v1.GET("/deals/forecast", auth.RequirePerm("deals.read"), api.GetDealForecast)
+	// Settings → Sales setup: stage labels and default probabilities.
+	v1.GET("/pipeline-stages", auth.RequirePerm("deals.read"), api.ListPipelineStages)
+	v1.PUT("/pipeline-stages/:stage", auth.RequirePerm("admin.update"), api.PutPipelineStage)
+	v1.DELETE("/pipeline-stages/:stage", auth.RequirePerm("admin.update"), api.ResetPipelineStage)
 	v1.GET("/sales-targets/progress", auth.RequirePerm("deals.read"), api.GetSalesTargetProgress)
 	v1.GET("/sales-targets", auth.RequirePerm("deals.read"), api.ListSalesTargets)
 	v1.POST("/sales-targets", auth.RequirePerm("deals.update"), api.CreateSalesTarget)

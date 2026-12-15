@@ -53,7 +53,10 @@ type Account struct {
 	BillingOrgID       string    `json:"billing_org_id,omitempty"`
 	BillingIdentityID  string    `json:"billing_identity_id,omitempty"`
 	FinanceCustomerRef string    `json:"finance_customer_ref,omitempty"`
-	LastTouchAt        time.Time `json:"last_touch_at"`
+	// Attrs carries custom field values (Settings → Sales setup), as on deals,
+	// contacts and leads. Migration 0026.
+	Attrs              map[string]any `json:"attrs"`
+	LastTouchAt        time.Time      `json:"last_touch_at"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
 }

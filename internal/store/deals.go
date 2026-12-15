@@ -177,7 +177,11 @@ func (r *Repository) createDealRow(ctx context.Context, in DealInput) (models.De
 		in.Currency = "USD"
 	}
 	if in.Probability == 0 {
-		in.Probability = stageDefaultProbability(in.Stage)
+		prob, err := r.stageProbability(ctx, in.Stage)
+		if err != nil {
+			return models.Deal{}, err
+		}
+		in.Probability = prob
 	}
 	if in.AmountDisplay == "" {
 		in.AmountDisplay = formatAmount(in.Currency, in.Amount)
@@ -387,7 +391,8 @@ func (r *Repository) setDealStageRow(ctx context.Context, id, stage string) (mod
 // probability fragment is added using placeholders $argN (the new stage) and
 // $argN+1 (its default probability), whose values are returned in that order:
 // the default applies only when the stage actually changes, so re-saving the
-// same stage keeps a hand-set probability.
+// same stage keeps a hand-set probability. An administrator's default for the
+// stage (crm_stage_settings, Settings → Sales setup) wins over the built-in one.
 func stageTransitionSets(stage string, argN int, withProb bool) ([]string, []any) {
 	var sets []string
 	switch stage {
@@ -414,7 +419,9 @@ func stageTransitionSets(stage string, argN int, withProb bool) ([]string, []any
 		return sets, nil
 	}
 	sets = append(sets, fmt.Sprintf(
-		"probability = CASE WHEN stage IS DISTINCT FROM $%d::text THEN $%d::int ELSE probability END", argN, argN+1))
+		"probability = CASE WHEN stage IS DISTINCT FROM $%[1]d::text THEN COALESCE("+
+			"(SELECT probability FROM crm_stage_settings WHERE stage = $%[1]d::text), $%[2]d::int) ELSE probability END",
+		argN, argN+1))
 	return sets, []any{stage, stageDefaultProbability(stage)}
 }
 
@@ -454,12 +461,14 @@ const PipelineBoardCap = 100
 // pipeline with nothing on the screen saying so. Shown is how many deals are in
 // Deals, and Truncated says the column holds more than were returned.
 func (r *Repository) PipelineBoard(ctx context.Context, owner, scope string) ([]models.PipelineColumn, error) {
-	labels := map[string]string{
-		models.DealStageLead:        "Lead",
-		models.DealStageQualified:   "Qualified",
-		models.DealStageProposal:    "Proposal",
-		models.DealStageNegotiation: "Negotiation",
-		models.DealStageWon:         "Won",
+	// Column labels follow Settings → Sales setup (crm_stage_settings).
+	settings, err := r.stageSettingMap(ctx)
+	if err != nil {
+		return nil, err
+	}
+	labels := map[string]string{}
+	for _, st := range []string{models.DealStageLead, models.DealStageQualified, models.DealStageProposal, models.DealStageNegotiation, models.DealStageWon} {
+		labels[st] = settings[st].Label
 	}
 	type agg struct {
 		count            int
