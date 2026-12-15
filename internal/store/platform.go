@@ -335,9 +335,9 @@ func (r *Repository) GlobalSearch(ctx context.Context, q string, limit int, scop
 			UNION ALL
 			SELECT 'contact', id, name, email FROM crm_contacts WHERE (name ILIKE $1 OR email ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'deal', id, name, account_name FROM crm_deals WHERE (name ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'deal', id, name, account_name FROM crm_deals WHERE (name ILIKE $1 OR account_name ILIKE $1 OR ref ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
-			SELECT 'lead', id, name, company FROM crm_leads WHERE (name ILIKE $1 OR company ILIKE $1) AND ($3 = '' OR owner = $3)
+			SELECT 'lead', id, name, company FROM crm_leads WHERE (name ILIKE $1 OR company ILIKE $1 OR ref ILIKE $1) AND ($3 = '' OR owner = $3)
 			UNION ALL
 			SELECT 'quote', id, ref, account_name FROM crm_quotes WHERE (ref ILIKE $1 OR account_name ILIKE $1) AND ($3 = '' OR owner = $3)
 		) hits ORDER BY label LIMIT $2

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -23,6 +24,8 @@ var intelCleanup = []string{
 	`DELETE FROM crm_contacts WHERE owner LIKE '%@intel.test'`,
 	`DELETE FROM crm_accounts WHERE owner LIKE '%@intel.test'`,
 }
+
+var uuidInText = regexp.MustCompile(`(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)
 
 const (
 	intelRep   = "rep@intel.test"
@@ -176,8 +179,19 @@ func TestIntegration_SignalsAreComputedAndScoped(t *testing.T) {
 func TestIntegration_ExportGeneratesScopedFiles(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	seedIntel(t, pool)
+	seed := seedIntel(t, pool)
 	repo := New(pool)
+	// An activity linked to a deal and a contact: the export names both
+	// rather than writing their ids.
+	var contactID string
+	if err := pool.QueryRow(ctx, `SELECT id FROM crm_contacts WHERE owner = $1 AND name = 'Buyer One'`, intelRep).Scan(&contactID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `INSERT INTO crm_activities (id, activity_type, subject, account_id, account_name, deal_id, contact_id, owner, status, occurred_at)
+	      VALUES ($1,'meeting','Linked export activity',$2,'Rep Intel Co',$3,$4,$5,'done', NOW() - interval '1 day')`,
+		repo.NewID(), seed.repAccount, seed.repDeal, contactID, intelRep); err != nil {
+		t.Fatal(err)
+	}
 
 	run := func(page, rng string) ExportJob {
 		t.Helper()
@@ -241,6 +255,39 @@ func TestIntegration_ExportGeneratesScopedFiles(t *testing.T) {
 	}
 	if !strings.Contains(files["activities.csv"], "Manager call on rep account") {
 		t.Error("activity on the rep's account missing from activities.csv")
+	}
+	// No export carries a database id: no id columns, and no uuid anywhere.
+	headers := map[string]string{
+		"deals.csv":      "ref,name,account,stage,",
+		"accounts.csv":   "name,type,",
+		"leads.csv":      "ref,name,company,",
+		"activities.csv": "type,subject,account,deal,contact,owner,",
+	}
+	for name, want := range headers {
+		if !strings.HasPrefix(files[name], want) {
+			t.Errorf("%s header = %q, want prefix %q", name, strings.SplitN(files[name], "\n", 2)[0], want)
+		}
+		if uuidInText.MatchString(files[name]) {
+			t.Errorf("%s contains a uuid:\n%s", name, files[name])
+		}
+	}
+	// The linked deal has no number (seeded without one), so its name stands in.
+	if !strings.Contains(files["activities.csv"], "Linked export activity,Rep Intel Co,'=Rep Intel Deal,Buyer One,") {
+		t.Errorf("linked activity does not name its deal and contact:\n%s", files["activities.csv"])
+	}
+	// The deals file leads with the deal number.
+	if _, err := pool.Exec(ctx, `UPDATE crm_deals SET ref = 'DL-7777' WHERE id = $1`, seed.repDeal); err != nil {
+		t.Fatal(err)
+	}
+	job = run("deals", "all")
+	f, _ = repo.ExportFileContent(ctx, job.ID)
+	if !strings.Contains(string(f.Content), "\nDL-7777,'=Rep Intel Deal,") {
+		t.Errorf("deals.csv does not lead with the ref:\n%s", f.Content)
+	}
+	job = run("tickets", "all")
+	f, _ = repo.ExportFileContent(ctx, job.ID)
+	if !strings.HasPrefix(string(f.Content), "ref,subject,account,") || uuidInText.Match(f.Content) {
+		t.Errorf("tickets.csv:\n%s", f.Content)
 	}
 	if strings.Contains(files["accounts.csv"], "Other Intel Co") {
 		t.Fatal("export leaked another rep's account")

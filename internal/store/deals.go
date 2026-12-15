@@ -12,7 +12,7 @@ import (
 )
 
 // dealColumns is the select list scanDeal reads, in order.
-const dealColumns = `id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
+const dealColumns = `id, COALESCE(ref, ''), name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
 		       description, source, dms_linked, close_date, notes, finance_ar_ref, attrs, created_at, updated_at,
 		       next_step, next_step_due, forecast_category, lost_reason, won_at, lost_at, line_items`
 
@@ -26,7 +26,7 @@ func scanDeal(row pgx.Row) (models.Deal, error) {
 	var forecast *string
 	var lineItems []byte
 	err := row.Scan(
-		&d.ID, &d.Name, &accountID, &d.Account, &d.Stage, &d.Probability, &d.Owner,
+		&d.ID, &d.Ref, &d.Name, &accountID, &d.Account, &d.Stage, &d.Probability, &d.Owner,
 		&d.Currency, &d.Amount, &d.AmountDisplay, &d.Description, &d.Source, &d.DmsLinked,
 		&closeDate, &d.Notes, &financeAR, &attrs, &d.CreatedAt, &d.UpdatedAt,
 		&d.NextStep, &nextStepDue, &forecast, &d.LostReason, &d.WonAt, &d.LostAt, &lineItems,
@@ -197,17 +197,22 @@ func (r *Repository) createDealRow(ctx context.Context, in DealInput) (models.De
 	case models.DealStageLost:
 		lostAt = &now
 	}
-	_, err = r.db(ctx).Exec(ctx, `
+	// The deal number is minted here; DealInput has no ref, so a client
+	// cannot choose one.
+	_, err = r.insertWithRef(ctx, dealRefs, func(ref string) error {
+		_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_deals (
-			id, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
+			id, ref, name, account_id, account_name, stage, probability, owner, currency, amount, amount_display,
 			description, source, dms_linked, close_date, notes, attrs, created_at, updated_at,
 			next_step, next_step_due, forecast_category, lost_reason, won_at, lost_at, line_items
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17,$18,$19,$20,$21,$22,$23,$24)
+		) VALUES ($1,$25,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$17,$18,$19,$20,$21,$22,$23,$24)
 	`, id, in.Name, nullStr(accountID), accountName, in.Stage, in.Probability, in.Owner,
-		in.Currency, in.Amount, in.AmountDisplay, in.Description, in.Source, in.DmsLinked, in.CloseDate, in.Notes,
-		encodeAttrs(in.Attrs), now,
-		nullStr(strings.TrimSpace(in.NextStep)), in.NextStepDue, nullStr(strings.TrimSpace(in.ForecastCategory)),
-		nullStr(strings.TrimSpace(in.LostReason)), wonAt, lostAt, encodeLineItems(items))
+			in.Currency, in.Amount, in.AmountDisplay, in.Description, in.Source, in.DmsLinked, in.CloseDate, in.Notes,
+			encodeAttrs(in.Attrs), now,
+			nullStr(strings.TrimSpace(in.NextStep)), in.NextStepDue, nullStr(strings.TrimSpace(in.ForecastCategory)),
+			nullStr(strings.TrimSpace(in.LostReason)), wonAt, lostAt, encodeLineItems(items), ref)
+		return err
+	})
 	if err != nil {
 		return models.Deal{}, err
 	}

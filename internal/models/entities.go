@@ -88,6 +88,8 @@ type Contact struct {
 
 type Lead struct {
 	ID      string `json:"id"`
+	// Ref is the business number (LD-0001), minted on create.
+	Ref     string `json:"ref"`
 	Name    string `json:"name"`
 	Company string `json:"company"`
 	Email   string `json:"email"`
@@ -120,6 +122,8 @@ type Lead struct {
 
 type Deal struct {
 	ID            string     `json:"id"`
+	// Ref is the business number (DL-0001), minted on create.
+	Ref           string     `json:"ref"`
 	Name          string     `json:"name"`
 	AccountID     string     `json:"account_id,omitempty"`
 	Account       string     `json:"account"`
@@ -260,6 +264,8 @@ type Activity struct {
 
 type Ticket struct {
 	ID          string     `json:"id"`
+	// Ref is the business number (TK-0001), minted on create.
+	Ref         string     `json:"ref"`
 	AccountID   string     `json:"account_id,omitempty"`
 	Account     string     `json:"account"`
 	ContactID   string     `json:"contact_id,omitempty"`

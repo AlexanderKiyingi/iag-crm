@@ -127,24 +127,22 @@ func (r *Repository) CreateQuote(ctx context.Context, in QuoteInput) (models.Quo
 	}
 	lineRaw, _ := json.Marshal(in.LineItems)
 	now := time.Now().UTC()
-	for attempt := 1; ; attempt++ {
-		if minted {
-			if in.Ref, err = r.nextQuoteRef(ctx); err != nil {
-				return models.Quote{}, err
-			}
-		}
-		_, err = r.db(ctx).Exec(ctx, `
+	insert := func(ref string) error {
+		_, err := r.db(ctx).Exec(ctx, `
 			INSERT INTO crm_quotes (id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
 				valid_until, total, status, version, owner, line_items, created_at, updated_at)
 			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,'draft',1,$12,$13,$14,$14)
-		`, id, in.Ref, accountID, accountName, nullStr(dealID), in.Template, in.Currency,
+		`, id, ref, accountID, accountName, nullStr(dealID), in.Template, in.Currency,
 			in.Incoterms, in.PaymentTerms, in.ValidUntil, in.Total, in.Owner, lineRaw, now)
-		if err == nil {
-			break
-		}
-		if !minted || !isQuoteRefClash(err) || attempt >= quoteRefAttempts {
-			return models.Quote{}, err
-		}
+		return err
+	}
+	if minted {
+		in.Ref, err = r.insertWithRef(ctx, quoteRefs, insert)
+	} else {
+		err = insert(in.Ref)
+	}
+	if err != nil {
+		return models.Quote{}, err
 	}
 	row := r.db(ctx).QueryRow(ctx, `
 		SELECT id, ref, account_id, account_name, deal_id, template, currency, incoterms, payment_terms,
@@ -499,7 +497,7 @@ func scanTicket(row pgx.Row) (models.Ticket, error) {
 	var occurredAt, sla, resolvedAt *time.Time
 	var attrs []byte
 	err := row.Scan(
-		&t.ID, &accountID, &t.Account, &contactID, &outletRef, &dealID, &t.Subject, &t.Type,
+		&t.ID, &t.Ref, &accountID, &t.Account, &contactID, &outletRef, &dealID, &t.Subject, &t.Type,
 		&t.Priority, &t.Channel, &t.Status, &t.Owner, &t.Description, &dmsClaimRef, &occurredAt, &sla,
 		&resolvedAt, &t.Resolution, &attrs, &t.CreatedAt, &t.UpdatedAt,
 	)
@@ -551,7 +549,7 @@ func (r *Repository) ListTickets(ctx context.Context, opts ListOpts) ([]models.T
 	}
 	args = append(args, opts.Limit, opts.Offset)
 	rows, err := r.db(ctx).Query(ctx, `
-		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
+		SELECT id, COALESCE(ref, ''), account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
 		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
 		FROM crm_tickets WHERE `+whereSQL+` ORDER BY created_at DESC LIMIT $`+fmt.Sprint(i)+` OFFSET $`+fmt.Sprint(i+1), args...)
 	if err != nil {
@@ -631,18 +629,23 @@ func (r *Repository) CreateTicket(ctx context.Context, in TicketInput) (models.T
 		occurredAt = &now
 	}
 	sla := occurredAt.Add(models.SLAFor(in.Priority))
-	_, err = r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_tickets (id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type,
+	// The ticket number is minted here; TicketInput has no ref, so a client
+	// cannot choose one.
+	_, err = r.insertWithRef(ctx, ticketRefs, func(ref string) error {
+		_, err := r.db(ctx).Exec(ctx, `
+		INSERT INTO crm_tickets (id, ref, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type,
 			priority, channel, status, owner, description, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
+		VALUES ($1,$20,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
 	`, id, accountID, accountName, nullStr(contactID), nullStr(in.OutletRef), nullStr(dealID),
-		in.Subject, in.Type, in.Priority, in.Channel, status, in.Owner, in.Description, occurredAt, sla,
-		in.ResolvedAt, in.Resolution, encodeAttrs(in.Attrs), now)
+			in.Subject, in.Type, in.Priority, in.Channel, status, in.Owner, in.Description, occurredAt, sla,
+			in.ResolvedAt, in.Resolution, encodeAttrs(in.Attrs), now, ref)
+		return err
+	})
 	if err != nil {
 		return models.Ticket{}, err
 	}
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
+		SELECT id, COALESCE(ref, ''), account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
 		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
 		FROM crm_tickets WHERE id = $1
 	`, id)
@@ -651,7 +654,7 @@ func (r *Repository) CreateTicket(ctx context.Context, in TicketInput) (models.T
 
 func (r *Repository) GetTicket(ctx context.Context, id string) (models.Ticket, error) {
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
+		SELECT id, COALESCE(ref, ''), account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
 		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
 		FROM crm_tickets WHERE id = $1
 	`, id)
@@ -745,7 +748,7 @@ func (r *Repository) PatchTicket(ctx context.Context, id string, patch map[strin
 		return models.Ticket{}, err
 	}
 	row := r.db(ctx).QueryRow(ctx, `
-		SELECT id, account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
+		SELECT id, COALESCE(ref, ''), account_id, account_name, contact_id, outlet_ref, deal_id, subject, ticket_type, priority, channel,
 		       status, owner, description, dms_claim_ref, occurred_at, sla_due_at, resolved_at, resolution, attrs, created_at, updated_at
 		FROM crm_tickets WHERE id = $1
 	`, id)

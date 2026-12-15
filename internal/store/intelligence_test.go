@@ -209,3 +209,62 @@ func TestExportPages(t *testing.T) {
 		t.Error("range validation")
 	}
 }
+
+// Exports carry no database ids: no id-shaped column anywhere, links are
+// written as names or numbers, and numbered records lead with their number.
+func TestExportColumnsCarryNoIDs(t *testing.T) {
+	for name, e := range exportEntities {
+		for _, c := range e.columns {
+			if c.header == "id" || strings.HasSuffix(c.header, "_id") {
+				t.Errorf("%s export has id column %q", name, c.header)
+			}
+			if c.expr == "id" || strings.HasSuffix(c.expr, "_id") {
+				t.Errorf("%s export column %q reads an id (%s)", name, c.header, c.expr)
+			}
+		}
+	}
+	for _, name := range []string{"deals", "leads", "tickets", "quotes"} {
+		if got := exportEntities[name].columns[0].header; got != "ref" {
+			t.Errorf("%s export starts with %q, want ref", name, got)
+		}
+	}
+	has := func(entity, header string) bool {
+		for _, c := range exportEntities[entity].columns {
+			if c.header == header {
+				return true
+			}
+		}
+		return false
+	}
+	for _, want := range [][2]string{{"activities", "deal"}, {"activities", "contact"}, {"quotes", "deal"}} {
+		if !has(want[0], want[1]) {
+			t.Errorf("%s export lacks a %q column", want[0], want[1])
+		}
+	}
+}
+
+func TestBlankUUID(t *testing.T) {
+	for in, want := range map[string]string{
+		"3f2b8c1e-4d5a-4b6c-8d7e-9f0a1b2c3d4e": "",
+		"3F2B8C1E-4D5A-4B6C-8D7E-9F0A1B2C3D4E": "",
+		"QT-0001":                              "QT-0001",
+		"Acme 3f2b8c1e":                        "Acme 3f2b8c1e",
+		"":                                     "",
+	} {
+		if got := blankUUID(in); got != want {
+			t.Errorf("blankUUID(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestFormatRef(t *testing.T) {
+	for _, c := range []struct {
+		prefix string
+		n      int
+		want   string
+	}{{"DL", 1, "DL-0001"}, {"LD", 42, "LD-0042"}, {"TK", 9999, "TK-9999"}, {"TK", 10000, "TK-10000"}} {
+		if got := formatRef(c.prefix, c.n); got != c.want {
+			t.Errorf("formatRef(%q, %d) = %q, want %q", c.prefix, c.n, got, c.want)
+		}
+	}
+}
