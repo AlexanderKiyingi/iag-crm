@@ -80,6 +80,9 @@ func joinLabel(entity, name, code string) string {
 // value such as a stage key); with no label the line names the kind only.
 func AuditDetail(entityType, label, verb string) string {
 	kind := strings.ReplaceAll(entityType, "_", " ")
+	if entityType == "ticket" {
+		kind = "case" // what the app calls them
+	}
 	label = strings.TrimSpace(label)
 	if label == "" {
 		return fmt.Sprintf("%s %s", verb, kind)
