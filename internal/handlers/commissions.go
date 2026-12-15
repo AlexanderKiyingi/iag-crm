@@ -95,7 +95,7 @@ func (h *API) CreateCommissionPlan(c *gin.Context) {
 		commissionErr(c, err, "create commission plan failed")
 		return
 	}
-	h.recordAudit(c, "CommissionPlanCreated", store.AuditDetail("commission_plan", item.ID,
+	h.recordAudit(c, "CommissionPlanCreated", store.AuditDetail("commission_plan", h.auditLabel(c, "commission_plan", item.ID),
 		fmt.Sprintf("%s %.4g%%", item.Name, item.RatePct)))
 	c.JSON(http.StatusCreated, item)
 }
@@ -111,16 +111,17 @@ func (h *API) PatchCommissionPlan(c *gin.Context) {
 		commissionErr(c, err, "update commission plan failed")
 		return
 	}
-	h.recordAudit(c, "CommissionPlanUpdated", store.AuditDetail("commission_plan", item.ID, "updated"))
+	h.recordAudit(c, "CommissionPlanUpdated", store.AuditDetail("commission_plan", h.auditLabel(c, "commission_plan", item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
 func (h *API) DeleteCommissionPlan(c *gin.Context) {
+	label := h.auditLabel(c, "commission_plan", c.Param("id")) // read before the row is gone
 	if err := h.Repo.DeleteCommissionPlan(c.Request.Context(), c.Param("id")); err != nil {
 		commissionErr(c, err, "delete commission plan failed")
 		return
 	}
-	h.recordAudit(c, "CommissionPlanDeleted", store.AuditDetail("commission_plan", c.Param("id"), "deleted"))
+	h.recordAudit(c, "CommissionPlanDeleted", store.AuditDetail("commission_plan", label, "deleted"))
 	c.Status(http.StatusNoContent)
 }
 
@@ -182,7 +183,7 @@ func (h *API) ApproveCommission(c *gin.Context) {
 		commissionErr(c, err, "approve commission failed")
 		return
 	}
-	h.recordAudit(c, "CommissionApproved", store.AuditDetail("commission", item.ID,
+	h.recordAudit(c, "CommissionApproved", store.AuditDetail("commission", h.auditLabel(c, "commission", item.ID),
 		fmt.Sprintf("%s %.2f %s", item.OwnerID, item.Amount, item.Currency)))
 	c.JSON(http.StatusOK, item)
 }

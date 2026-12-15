@@ -37,7 +37,7 @@ func (h *API) CreateTerritory(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create territory failed")
 		return
 	}
-	h.recordAudit(c, "TerritoryCreated", store.AuditDetail("territory", item.ID, "created"))
+	h.recordAudit(c, "TerritoryCreated", store.AuditDetail("territory", h.auditLabel(c, "territory", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -62,7 +62,7 @@ func (h *API) CreateAssignmentRule(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create assignment rule failed")
 		return
 	}
-	h.recordAudit(c, "AssignmentRuleCreated", store.AuditDetail("assignment_rule", item.ID, "created"))
+	h.recordAudit(c, "AssignmentRuleCreated", store.AuditDetail("assignment_rule", h.auditLabel(c, "assignment_rule", item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -139,7 +139,7 @@ func (h *API) ScoreLead(c *gin.Context) {
 	if usedAI {
 		method = "ai"
 	}
-	h.recordAudit(c, "LeadScored", store.AuditDetail("lead", item.ID, "score="+strconv.Itoa(item.Score)+";method="+method))
+	h.recordAudit(c, "LeadScored", store.AuditDetail("lead", h.auditLabel(c, "lead", item.ID), "score="+strconv.Itoa(item.Score)+";method="+method))
 	c.JSON(http.StatusOK, gin.H{
 		"id":           item.ID,
 		"score":        item.Score,

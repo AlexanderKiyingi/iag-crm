@@ -68,6 +68,14 @@ func (h *API) PermissionsMeEnhanced(c *gin.Context) {
 	c.JSON(http.StatusOK, h.permissionContext(c))
 }
 
+// auditLabel is the readable name of a record for an audit line, never its id.
+func (h *API) auditLabel(c *gin.Context, entity, id string) string {
+	if h.Repo == nil {
+		return ""
+	}
+	return h.Repo.AuditLabel(c.Request.Context(), entity, id)
+}
+
 func (h *API) recordAudit(c *gin.Context, action, detail string) {
 	if h.Repo == nil {
 		return

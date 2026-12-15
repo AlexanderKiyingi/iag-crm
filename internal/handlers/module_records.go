@@ -120,7 +120,7 @@ func (h *API) ModuleRecordCreate(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create record failed")
 		return
 	}
-	h.recordAudit(c, "ModuleRecordCreated", store.AuditDetail(module, item.ID, "created"))
+	h.recordAudit(c, "ModuleRecordCreated", store.AuditDetail(module, h.auditLabel(c, module, item.ID), "created"))
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -144,7 +144,7 @@ func (h *API) ModuleRecordPatch(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update record failed")
 		return
 	}
-	h.recordAudit(c, "ModuleRecordUpdated", store.AuditDetail(module, item.ID, "updated"))
+	h.recordAudit(c, "ModuleRecordUpdated", store.AuditDetail(module, h.auditLabel(c, module, item.ID), "updated"))
 	c.JSON(http.StatusOK, item)
 }
 
@@ -154,6 +154,7 @@ func (h *API) ModuleRecordDelete(c *gin.Context) {
 	if !h.moduleWriteAllowed(c, module, true) {
 		return
 	}
+	label := h.auditLabel(c, module, id) // read before the row is gone
 	if err := h.Repo.DeleteModuleRecord(c.Request.Context(), module, id); err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
@@ -162,6 +163,6 @@ func (h *API) ModuleRecordDelete(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "delete record failed")
 		return
 	}
-	h.recordAudit(c, "ModuleRecordDeleted", store.AuditDetail(module, id, "deleted"))
+	h.recordAudit(c, "ModuleRecordDeleted", store.AuditDetail(module, label, "deleted"))
 	c.Status(http.StatusNoContent)
 }

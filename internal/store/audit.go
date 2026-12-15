@@ -2,7 +2,6 @@ package store
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"time"
 
@@ -283,6 +282,3 @@ func (r *Repository) AppendBridgeSyncLog(ctx context.Context, message string) er
 	return err
 }
 
-func AuditDetail(entityType, entityID, verb string) string {
-	return fmt.Sprintf("%s %s %s", verb, entityType, entityID)
-}

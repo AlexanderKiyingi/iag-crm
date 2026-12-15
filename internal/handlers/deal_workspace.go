@@ -140,7 +140,7 @@ func (h *API) MarkDealLost(c *gin.Context) {
 		}
 		return
 	}
-	h.recordAudit(c, "DealLost", store.AuditDetail("deal", item.ID, "lost: "+strings.TrimSpace(in.Reason)))
+	h.recordAudit(c, "DealLost", store.AuditDetail("deal", h.auditLabel(c, "deal", item.ID), "lost: "+strings.TrimSpace(in.Reason)))
 	c.JSON(http.StatusOK, item)
 }
 

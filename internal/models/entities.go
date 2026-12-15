@@ -260,6 +260,8 @@ type Activity struct {
 
 type Ticket struct {
 	ID          string     `json:"id"`
+	// Ref is the case number people see (CASE-0001), never the uuid.
+	Ref         string     `json:"ref"`
 	AccountID   string     `json:"account_id,omitempty"`
 	Account     string     `json:"account"`
 	ContactID   string     `json:"contact_id,omitempty"`
