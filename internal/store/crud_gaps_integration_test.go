@@ -92,7 +92,8 @@ func TestAccountReferencedErrorWording(t *testing.T) {
 		{0, 2, 1, "This customer still has 2 quotes and 1 ticket; move or delete them first"},
 		{1, 1, 2, "This customer still has 1 contact, 1 quote and 2 tickets; move or delete them first"},
 	} {
-		if got := accountReferencedError(c.contacts, c.quotes, c.tickets).Message; got != c.want {
+		refs := accountRefs{Contacts: c.contacts, Quotes: c.quotes, Tickets: c.tickets}
+		if got := accountReferencedError(refs).Message; got != c.want {
 			t.Errorf("%d/%d/%d: got %q, want %q", c.contacts, c.quotes, c.tickets, got, c.want)
 		}
 	}

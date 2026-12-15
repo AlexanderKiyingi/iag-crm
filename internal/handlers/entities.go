@@ -82,6 +82,12 @@ func (h *API) PatchAccount(c *gin.Context) {
 		badRequest(c, "invalid body")
 		return
 	}
+	wasStatus := ""
+	if _, ok := patch["status"]; ok {
+		if before, err := h.Repo.GetAccount(c.Request.Context(), c.Param("id")); err == nil {
+			wasStatus = before.Status
+		}
+	}
 	item, err := h.Repo.PatchAccount(c.Request.Context(), c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -90,6 +96,13 @@ func (h *API) PatchAccount(c *gin.Context) {
 		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update account failed")
 		return
+	}
+	if _, ok := patch["status"]; ok && h.Events != nil {
+		if ev := accountLifecycleEvent(wasStatus, item.Status); ev != "" {
+			h.Events.PublishCommercial(c.Request.Context(), ev, map[string]any{
+				"account_id": item.ID, "name": item.Name, "status": item.Status, "dms_ref": item.DmsRef,
+			}, item.ID)
+		}
 	}
 	h.recordAudit(c, "AccountUpdated", store.AuditDetail("account", item.ID, "updated"))
 	c.JSON(http.StatusOK, item)
@@ -102,6 +115,10 @@ func (h *API) DeleteAccount(c *gin.Context) {
 	if err := h.Repo.DeleteAccount(c.Request.Context(), c.Param("id")); err != nil {
 		deleteFailed(c, err, "delete account failed")
 		return
+	}
+	if h.Events != nil {
+		h.Events.PublishCommercial(c.Request.Context(), events.TypeAccountDeleted,
+			map[string]any{"account_id": c.Param("id")}, c.Param("id"))
 	}
 	h.recordAudit(c, "AccountDeleted", store.AuditDetail("account", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
@@ -894,4 +911,18 @@ func (h *API) DeleteActivity(c *gin.Context) {
 	}
 	h.recordAudit(c, "ActivityDeleted", store.AuditDetail("activity", c.Param("id"), "deleted"))
 	c.Status(http.StatusNoContent)
+}
+
+// accountLifecycleEvent names the event for a status change into or out of
+// inactive, or "" when the change is neither.
+func accountLifecycleEvent(from, to string) string {
+	wasInactive := strings.EqualFold(strings.TrimSpace(from), models.AccountStatusInactive)
+	isInactive := strings.EqualFold(strings.TrimSpace(to), models.AccountStatusInactive)
+	switch {
+	case !wasInactive && isInactive:
+		return events.TypeAccountDeactivated
+	case wasInactive && !isInactive:
+		return events.TypeAccountReactivated
+	}
+	return ""
 }

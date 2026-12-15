@@ -16,6 +16,9 @@ const (
 	AccountStatusActive  = "active"
 	AccountStatusNurture = "nurture"
 	AccountStatusRisk    = "risk"
+	// AccountStatusInactive is what a customer that has traded becomes in
+	// place of a delete (deals, outlets and DMS keep pointing at it).
+	AccountStatusInactive = "inactive"
 )
 
 var DealStages = []string{
