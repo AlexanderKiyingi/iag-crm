@@ -1,4 +1,5 @@
-// Package consumer subscribes to iag.commercial and applies upstream events to CRM.
+// Package consumer subscribes to iag.commercial and iag.operations and applies
+// upstream events to CRM.
 package consumer
 
 import (
@@ -9,6 +10,7 @@ import (
 
 	platformevents "github.com/alvor-technologies/iag-platform-go/events"
 
+	"github.com/iag/crm/backend/internal/bridge"
 	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/store"
 )
@@ -24,6 +26,9 @@ const (
 // Handler routes envelopes to per-type handlers.
 type Handler struct {
 	Repo *store.Repository
+	// Events, when set, answers dms.outlet.created with crm.outlet.synced so
+	// DMS records the link at once instead of at the next bridge sync.
+	Events bridge.Publisher
 }
 
 // Handle implements platformevents.Handler.
@@ -83,13 +88,18 @@ func (h *Handler) handleOutletCreated(ctx context.Context, env platformevents.En
 	if outletID == "" {
 		return platformevents.Permanent(fmt.Errorf("dms.outlet.created missing id"))
 	}
-	created, err := h.Repo.EnsurePendingImport(ctx, outletID, name)
+	synced, err := h.Repo.EnsureOutletFromDMS(ctx, outletID, name)
 	if err != nil {
 		return err
 	}
-	if created {
-		_ = h.Repo.AppendBridgeSyncLog(ctx, "Pending import from DMS outlet "+outletID)
+	if synced.PendingCreated {
+		label := name
+		if label == "" {
+			label = "unnamed outlet"
+		}
+		_ = h.Repo.AppendBridgeSyncLog(ctx, "Pending import from DMS outlet "+label)
 	}
+	bridge.PublishOutletSynced(ctx, h.Events, outletID, name, synced)
 	return nil
 }
 

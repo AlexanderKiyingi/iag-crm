@@ -8,13 +8,21 @@ import (
 	"time"
 
 	"github.com/iag/crm/backend/internal/dmsclient"
+	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/store"
 )
 
+// Publisher sends CRM events on iag.commercial. *events.Bus satisfies it.
+type Publisher interface {
+	Enabled() bool
+	PublishCommercial(ctx context.Context, eventType string, data map[string]any, key string)
+}
+
 // Service coordinates DMS → CRM outlet sync.
 type Service struct {
-	Repo *store.Repository
-	DMS  *dmsclient.Client
+	Repo   *store.Repository
+	DMS    *dmsclient.Client
+	Events Publisher // optional: without it DMS never learns the link
 }
 
 // Result summarizes a sync run.
@@ -49,17 +57,18 @@ func (s *Service) Sync(ctx context.Context) (Result, error) {
 		}
 		res.OutletsFetched += len(outlets)
 		for _, o := range outlets {
-			upserted, pending, err := s.Repo.UpsertOutletFromDMS(ctx, o)
+			synced, err := s.Repo.UpsertOutletFromDMS(ctx, o)
 			if err != nil {
 				slog.Warn("outlet upsert", "id", o.ID, "err", err)
 				continue
 			}
-			if upserted {
+			if synced.Inserted {
 				res.OutletsUpserted++
 			}
-			if pending {
+			if synced.PendingCreated {
 				res.PendingCreated++
 			}
+			PublishOutletSynced(ctx, s.Events, o.ID, o.Name, synced)
 		}
 		offset += len(outlets)
 		if offset >= total || len(outlets) == 0 {
@@ -73,4 +82,24 @@ func (s *Service) Sync(ctx context.Context) (Result, error) {
 		res.OutletsFetched, res.OutletsUpserted, res.PendingCreated,
 	))
 	return res, nil
+}
+
+// PublishOutletSynced tells DMS which CRM outlet record stands for its outlet.
+// Every outlet is announced on every sync, so links made before this event
+// existed, or lost to a bus outage, heal on the next run; DMS writes nothing
+// when crm_ref already matches.
+func PublishOutletSynced(ctx context.Context, pub Publisher, dmsOutletID, name string, synced store.SyncedOutlet) {
+	if pub == nil || !pub.Enabled() || dmsOutletID == "" || synced.ID == "" {
+		return
+	}
+	data := map[string]any{
+		"dms_ref":       dmsOutletID,
+		"crm_ref":       synced.ID,
+		"crm_outlet_id": synced.ID,
+		"name":          name,
+	}
+	if synced.AccountID != "" {
+		data["crm_account_id"] = synced.AccountID
+	}
+	pub.PublishCommercial(ctx, events.TypeOutletSynced, data, dmsOutletID)
 }

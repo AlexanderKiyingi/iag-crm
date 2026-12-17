@@ -60,7 +60,8 @@ func (h *API) finalizeDealWon(c *gin.Context, item models.Deal) models.Deal {
 	}
 	if h.Events != nil {
 		h.Events.PublishCommercial(c.Request.Context(), events.TypeDealWon, map[string]any{
-			"deal_id": item.ID, "account": item.Account, "amount": item.Amount, "currency": item.Currency,
+			"deal_id": item.ID, "deal_ref": item.Ref, "name": item.Name,
+			"account": item.Account, "amount": item.Amount, "currency": item.Currency,
 			"finance_ar_ref": arRef,
 		}, item.ID)
 	}

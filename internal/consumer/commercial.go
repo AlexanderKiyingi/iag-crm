@@ -11,12 +11,17 @@ import (
 // CommercialTopic is the IAG bus topic CRM subscribes to.
 const CommercialTopic = "iag.commercial"
 
+// OperationsTopic carries iag-dms events (dms.outlet.created) among other
+// operations services'. DMS publishes nothing on iag.commercial.
+const OperationsTopic = "iag.operations"
+
 // ProcessedEventsTable is the dedupe table name.
 const ProcessedEventsTable = "crm_processed_events"
 
 // Options bundles everything needed to construct the CRM consumer.
 type Options struct {
 	Brokers  []string
+	Topic    string // defaults to CommercialTopic
 	GroupID  string
 	DLQTopic string
 	Pool     *pgxpool.Pool
@@ -48,9 +53,13 @@ func New(opts Options) (*platformevents.Consumer, func(), error) {
 		closeFn = func() { _ = dlq.Close() }
 	}
 
+	topic := opts.Topic
+	if topic == "" {
+		topic = CommercialTopic
+	}
 	cfg := platformevents.ConsumerConfig{
 		Brokers:     opts.Brokers,
-		Topic:       CommercialTopic,
+		Topic:       topic,
 		GroupID:     opts.GroupID,
 		Handler:     opts.Handler,
 		Dedupe:      platformevents.PostgresDedupe(opts.Pool, ProcessedEventsTable),
