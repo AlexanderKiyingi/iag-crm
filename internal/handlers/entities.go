@@ -318,6 +318,9 @@ func (h *API) ConvertLead(c *gin.Context) {
 		if h.Events != nil {
 			return h.Events.EnqueueCommercial(ctx, events.TypeLeadConverted, map[string]any{
 				"lead_id": c.Param("id"), "deal_id": item.ID,
+				// Readable labels for consumers that show the event (DMS
+				// signals): the company and the new deal's number.
+				"company": item.Account, "deal_ref": item.Ref,
 			}, item.ID)
 		}
 		return nil

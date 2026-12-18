@@ -74,9 +74,11 @@ func TestIntegration_LeadAttrsRoundTrip(t *testing.T) {
 		t.Errorf("attrs did not survive the write: %+v", fetched.Attrs)
 	}
 
-	// Replace, not merge: a key the operator removed must not come back.
+	// Merge, with null as delete (patchAttrs): keys the patch does not
+	// mention survive, so fields another client wrote are not wiped, and a
+	// key sent as null is removed.
 	patched, err := repo.PatchLead(ctx, lead.ID, map[string]any{
-		"attrs": map[string]any{"stage": "Proposal"},
+		"attrs": map[string]any{"stage": "Proposal", "customer": nil},
 	})
 	if err != nil {
 		t.Fatalf("patch: %v", err)
@@ -85,7 +87,10 @@ func TestIntegration_LeadAttrsRoundTrip(t *testing.T) {
 		t.Errorf("patch did not write attrs: %+v", patched.Attrs)
 	}
 	if _, still := patched.Attrs["customer"]; still {
-		t.Errorf("attrs merged instead of replacing — a removed field came back: %+v", patched.Attrs)
+		t.Errorf("a key patched to null came back: %+v", patched.Attrs)
+	}
+	if patched.Attrs["currency"] != "UGX" || patched.Attrs["estimatedValue"] != "4200" {
+		t.Errorf("keys the patch did not mention were dropped: %+v", patched.Attrs)
 	}
 }
 
@@ -157,8 +162,14 @@ func TestIntegration_ComplaintRecordsItsOutcome(t *testing.T) {
 		t.Fatalf("clean: %v", err)
 	}
 	repo := New(pool)
+	// A ticket must name an existing customer (requireAccountRef).
+	acct, err := repo.CreateAccount(ctx, AccountInput{Name: uniq("Complaint Customer")})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
 
 	ticket, err := repo.CreateTicket(ctx, TicketInput{
+		Account:     acct.Name,
 		Subject:     "Damaged sack",
 		Description: "Two sacks arrived torn",
 		Priority:    "High",

@@ -94,7 +94,7 @@ func (r *Repository) resolveDealID(ctx context.Context, name string) (string, er
 		return "", nil
 	}
 	var id string
-	err := r.db(ctx).QueryRow(ctx, `SELECT id FROM crm_deals WHERE name = $1 ORDER BY updated_at DESC LIMIT 1`, name).Scan(&id)
+	err := r.db(ctx).QueryRow(ctx, `SELECT id FROM crm_deals WHERE name = $1 OR ref = $1 ORDER BY (ref = $1) DESC NULLS LAST, updated_at DESC LIMIT 1`, name).Scan(&id)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", nil
 	}

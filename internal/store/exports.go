@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -47,10 +48,21 @@ type exportEntity struct {
 	columns []exportColumn
 }
 
+// Exports carry no database ids: people read them, and an id means nothing
+// outside the app (nothing re-imports these files). Links to another record
+// are written as that record's number or name. The row being exported is
+// aliased "t" so these lookups can name its link column unambiguously.
+const (
+	// exportDealLabel is the linked deal's number, or its name when it has none.
+	exportDealLabel = `(SELECT COALESCE(NULLIF(d.ref, ''), d.name) FROM crm_deals d WHERE d.id = t.deal_id)`
+	// exportContactName is the linked contact's name.
+	exportContactName = `(SELECT c.name FROM crm_contacts c WHERE c.id = t.contact_id)`
+)
+
 var exportEntities = map[string]exportEntity{
 	"deals": {name: "deals", table: "crm_deals", timeCol: "updated_at", scope: "owner", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "name", expr: "name"}, {header: "account", expr: "account_name"},
-		{header: "account_id", expr: "account_id"}, {header: "stage", expr: "stage"},
+		{header: "ref", expr: "ref"}, {header: "name", expr: "name"}, {header: "account", expr: "account_name"},
+		{header: "stage", expr: "stage"},
 		{header: "probability", expr: "probability"}, {header: "owner", expr: "owner"},
 		{header: "currency", expr: "currency"}, {header: "amount", expr: "amount"},
 		{header: "close_date", expr: "close_date", date: true}, {header: "source", expr: "source"},
@@ -58,7 +70,7 @@ var exportEntities = map[string]exportEntity{
 		{header: "created_at", expr: "created_at", ts: true}, {header: "updated_at", expr: "updated_at", ts: true},
 	}},
 	"accounts": {name: "accounts", table: "crm_accounts", timeCol: "updated_at", scope: "owner", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "name", expr: "name"}, {header: "type", expr: "account_type"},
+		{header: "name", expr: "name"}, {header: "type", expr: "account_type"},
 		{header: "country", expr: "country"}, {header: "segment", expr: "segment"}, {header: "owner", expr: "owner"},
 		{header: "status", expr: "status"}, {header: "health_score", expr: "health_score"},
 		{header: "email", expr: "email"}, {header: "phone", expr: "phone"},
@@ -66,35 +78,35 @@ var exportEntities = map[string]exportEntity{
 		{header: "created_at", expr: "created_at", ts: true}, {header: "updated_at", expr: "updated_at", ts: true},
 	}},
 	"contacts": {name: "contacts", table: "crm_contacts", timeCol: "updated_at", scope: "owner", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "name", expr: "name"}, {header: "account", expr: "account_name"},
-		{header: "account_id", expr: "account_id"}, {header: "title", expr: "title"}, {header: "email", expr: "email"},
+		{header: "name", expr: "name"}, {header: "account", expr: "account_name"},
+		{header: "title", expr: "title"}, {header: "email", expr: "email"},
 		{header: "phone", expr: "phone"}, {header: "buyer_role", expr: "buyer_role"}, {header: "owner", expr: "owner"},
 		{header: "is_primary", expr: "is_primary"}, {header: "status", expr: "status"},
 		{header: "created_at", expr: "created_at", ts: true}, {header: "updated_at", expr: "updated_at", ts: true},
 	}},
 	"leads": {name: "leads", table: "crm_leads", timeCol: "updated_at", scope: "owner", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "name", expr: "name"}, {header: "company", expr: "company"},
+		{header: "ref", expr: "ref"}, {header: "name", expr: "name"}, {header: "company", expr: "company"},
 		{header: "email", expr: "email"}, {header: "phone", expr: "phone"}, {header: "source", expr: "source"},
 		{header: "segment", expr: "segment"}, {header: "region", expr: "region"}, {header: "score", expr: "score"},
 		{header: "status", expr: "status"}, {header: "owner", expr: "owner"},
 		{header: "created_at", expr: "created_at", ts: true}, {header: "updated_at", expr: "updated_at", ts: true},
 	}},
 	"activities": {name: "activities", table: "crm_activities", timeCol: "occurred_at", scope: "activity", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "type", expr: "activity_type"}, {header: "subject", expr: "subject"},
-		{header: "account", expr: "account_name"}, {header: "account_id", expr: "account_id"},
-		{header: "deal_id", expr: "deal_id"}, {header: "contact_id", expr: "contact_id"},
+		{header: "type", expr: "activity_type"}, {header: "subject", expr: "subject"},
+		{header: "account", expr: "account_name"},
+		{header: "deal", expr: exportDealLabel}, {header: "contact", expr: exportContactName},
 		{header: "owner", expr: "owner"}, {header: "status", expr: "status"},
 		{header: "occurred_at", expr: "occurred_at", ts: true}, {header: "due_at", expr: "due_at", ts: true},
 	}},
 	"quotes": {name: "quotes", table: "crm_quotes", timeCol: "updated_at", scope: "owner", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "ref", expr: "ref"}, {header: "account", expr: "account_name"},
-		{header: "deal_id", expr: "deal_id"}, {header: "currency", expr: "currency"}, {header: "total", expr: "total"},
+		{header: "ref", expr: "ref"}, {header: "account", expr: "account_name"},
+		{header: "deal", expr: exportDealLabel}, {header: "currency", expr: "currency"}, {header: "total", expr: "total"},
 		{header: "status", expr: "status"}, {header: "valid_until", expr: "valid_until", date: true},
 		{header: "owner", expr: "owner"},
 		{header: "created_at", expr: "created_at", ts: true}, {header: "updated_at", expr: "updated_at", ts: true},
 	}},
 	"tickets": {name: "tickets", table: "crm_tickets", timeCol: "updated_at", scope: "owner", columns: []exportColumn{
-		{header: "id", expr: "id"}, {header: "subject", expr: "subject"}, {header: "account", expr: "account_name"},
+		{header: "ref", expr: "ref"}, {header: "subject", expr: "subject"}, {header: "account", expr: "account_name"},
 		{header: "priority", expr: "priority"}, {header: "status", expr: "status"}, {header: "channel", expr: "channel"},
 		{header: "owner", expr: "owner"}, {header: "sla_due_at", expr: "sla_due_at", ts: true},
 		{header: "created_at", expr: "created_at", ts: true}, {header: "updated_at", expr: "updated_at", ts: true},
@@ -313,7 +325,7 @@ func (r *Repository) exportEntityCSV(ctx context.Context, e exportEntity, rangeK
 		args = append(args, rangeKey)
 		i++
 	}
-	rows, err := r.db(ctx).Query(ctx, "SELECT "+strings.Join(cols, ", ")+" FROM "+e.table+
+	rows, err := r.db(ctx).Query(ctx, "SELECT "+strings.Join(cols, ", ")+" FROM "+e.table+" t"+
 		" WHERE "+strings.Join(where, " AND ")+" ORDER BY "+e.timeCol+" DESC, id", args...)
 	if err != nil {
 		return nil, 0, err
@@ -337,7 +349,7 @@ func (r *Repository) exportEntityCSV(ctx context.Context, e exportEntity, rangeK
 		}
 		rec := make([]string, len(vals))
 		for k, v := range vals {
-			rec[k] = csvSafe(v)
+			rec[k] = csvSafe(blankUUID(v))
 		}
 		if err := w.Write(rec); err != nil {
 			return nil, 0, err
@@ -361,6 +373,20 @@ func (r *Repository) exportEntityCSV(ctx context.Context, e exportEntity, rangeK
 		return nil, 0, ErrExportTooLarge
 	}
 	return buf.Bytes(), n, nil
+}
+
+// uuidCell matches a cell that is nothing but a uuid.
+var uuidCell = regexp.MustCompile(`^(?i)[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+
+// blankUUID empties a cell that holds a bare uuid. No export column is an id
+// any more, but a few text columns once took one (quotes created before
+// QT- numbering used their own uuid as ref), and an export must never
+// show a database id.
+func blankUUID(v string) string {
+	if uuidCell.MatchString(strings.TrimSpace(v)) {
+		return ""
+	}
+	return v
 }
 
 // csvSafe defuses spreadsheet formula injection: a cell a spreadsheet would

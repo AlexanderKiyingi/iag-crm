@@ -14,7 +14,7 @@ import (
 // leadColumns is the single source of truth for the lead read shape. It was
 // repeated verbatim in three queries; 0012 adding five columns to two of them
 // and not the third is exactly the drift this prevents.
-const leadColumns = `id, name, company, email, phone, source, segment, region, score, status, owner, notes,
+const leadColumns = `id, COALESCE(ref, ''), name, company, email, phone, source, segment, region, score, status, owner, notes,
 	       account_id, account_name, next_follow_up_at, estimated_value, currency, attrs, created_at, updated_at`
 
 func scanLead(row pgx.Row) (models.Lead, error) {
@@ -29,7 +29,7 @@ func scanLead(row pgx.Row) (models.Lead, error) {
 	var nextFollowUp *time.Time
 	var estimatedValue *float64
 	err := row.Scan(
-		&l.ID, &l.Name, &l.Company, &l.Email, &l.Phone, &l.Source, &l.Segment,
+		&l.ID, &l.Ref, &l.Name, &l.Company, &l.Email, &l.Phone, &l.Source, &l.Segment,
 		&l.Region, &l.Score, &l.Status, &l.Owner, &l.Notes,
 		&accountID, &l.Account, &nextFollowUp, &estimatedValue, &l.Currency,
 		&attrs, &l.CreatedAt, &l.UpdatedAt,
@@ -156,12 +156,17 @@ func (r *Repository) CreateLead(ctx context.Context, in LeadInput) (models.Lead,
 		accountID = resolved
 	}
 	now := time.Now().UTC()
-	_, err := r.db(ctx).Exec(ctx, `
-		INSERT INTO crm_leads (id, name, company, email, phone, source, segment, region, score, status, owner, notes,
+	// The lead number is minted here; LeadInput has no ref, so a client
+	// cannot choose one.
+	_, err := r.insertWithRef(ctx, leadRefs, func(ref string) error {
+		_, err := r.db(ctx).Exec(ctx, `
+		INSERT INTO crm_leads (id, ref, name, company, email, phone, source, segment, region, score, status, owner, notes,
 			account_id, account_name, next_follow_up_at, estimated_value, currency, attrs, created_at, updated_at)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
+		VALUES ($1,$20,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$19)
 	`, id, in.Name, in.Company, in.Email, in.Phone, in.Source, in.Segment, in.Region, in.Score, in.Status, in.Owner, in.Notes,
-		nullStr(accountID), in.Account, in.NextFollowUpAt, in.EstimatedValue, in.Currency, encodeAttrs(in.Attrs), now)
+			nullStr(accountID), in.Account, in.NextFollowUpAt, in.EstimatedValue, in.Currency, encodeAttrs(in.Attrs), now, ref)
+		return err
+	})
 	if err != nil {
 		return models.Lead{}, err
 	}
