@@ -45,7 +45,7 @@ func (h *API) FinanceInvoiceGet(c *gin.Context) {
 	c.JSON(http.StatusOK, item)
 }
 
-// FinanceProductsList answers GET /v1/finance/products: finance's inventory
+// FinanceProductsList answers GET /v1/finance/products: finance's stock
 // items, which the CRM sells from (Products page, quote line picker). Read
 // only; finance owns them. connected is false when no finance address is
 // configured, so the app can say so instead of showing an empty list.

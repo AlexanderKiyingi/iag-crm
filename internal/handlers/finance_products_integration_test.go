@@ -43,7 +43,7 @@ func TestIntegration_QuotePriceListUsesFinanceProducts(t *testing.T) {
 			http.Error(w, "down", http.StatusBadGateway)
 			return
 		}
-		_, _ = w.Write([]byte(`{"items":[{"id":"f1","code":"FIN-TEST-1","name":"Finance coffee","salesPrice":100,"status":"Active"}]}`))
+		_, _ = w.Write([]byte(`{"items":[{"id":"f1","code":"FIN-TEST-1","name":"Finance coffee","list_price":"100.00","currency":"UGX","material_class":"finished_good","status":"active"}]}`))
 	}))
 	defer srv.Close()
 	h := &API{Repo: repo, Finance: financeclient.New(financeclient.Config{BaseURL: srv.URL}), Cfg: config.Config{FinanceBaseCurrency: "UGX"}}

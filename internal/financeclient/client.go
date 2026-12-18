@@ -178,9 +178,8 @@ func (c *Client) ListInvoices(ctx context.Context, limit, offset int) ([]map[str
 	return out.Data, nil
 }
 
-// Product is one of finance's inventory items as the CRM sells it: the code
-// quote lines carry (as lot_ref), its name and unit, and the sales price in
-// finance's base currency.
+// Product is one of finance's stock items as the CRM sells it: the code quote
+// lines carry (as lot_ref), its name and unit, and its list price.
 type Product struct {
 	ID          string  `json:"id"`
 	Code        string  `json:"code"`
@@ -193,43 +192,66 @@ type Product struct {
 	Active      bool    `json:"active"`
 }
 
-// ListProducts reads finance's inventory items (GET /v1/app/inventory/
-// inventory-items), the stand-in for finance's product list until it has a
-// dedicated one. Items without a code are skipped: quote lines and the
-// discount check match on the code.
-func (c *Client) ListProducts(ctx context.Context, currency string) ([]Product, error) {
+// notForSale are finance's item classes the CRM never sells. Finished goods,
+// raw materials (green coffee lots are sold as well as milled) and items
+// finance has not classified yet (every item copied from finance's old
+// inventory list) are offered.
+var notForSale = map[string]bool{"spare_part": true, "equipment": true, "consumable": true}
+
+// productPage is how many items one read asks for (finance's cap is 1000);
+// maxProductPages bounds the walk.
+const (
+	productPage     = 1000
+	maxProductPages = 20
+)
+
+// ListProducts reads finance's stock item master (GET /v1/stock-items), which
+// finance owns, and keeps the items the CRM can sell. Only active items are
+// for sale; drafts and retired items come back with Active false so a quote
+// that already names one still shows it. An item's price is its list price in
+// the item's currency, or fallbackCurrency when finance left it blank.
+func (c *Client) ListProducts(ctx context.Context, fallbackCurrency string) ([]Product, error) {
 	if !c.Enabled() {
 		return nil, fmt.Errorf("finance client not configured")
 	}
-	var out struct {
-		Items []map[string]any `json:"items"`
-	}
-	if err := c.getJSON(ctx, "/v1/app/inventory/inventory-items?limit=1000", &out); err != nil {
-		return nil, err
-	}
-	products := make([]Product, 0, len(out.Items))
-	for _, it := range out.Items {
-		p := Product{
-			ID:          anyString(it["id"]),
-			Code:        anyString(it["code"]),
-			Name:        anyString(it["name"]),
-			Unit:        anyString(it["unit"]),
-			Description: anyString(it["description"]),
-			Price:       anyFloat(it["salesPrice"]),
-			Currency:    currency,
-			Status:      anyString(it["status"]),
+	products := []Product{}
+	for page := 0; page < maxProductPages; page++ {
+		var out struct {
+			Items []map[string]any `json:"items"`
 		}
-		if p.Code == "" {
-			continue
+		path := fmt.Sprintf("/v1/stock-items?limit=%d&offset=%d", productPage, page*productPage)
+		if err := c.getJSON(ctx, path, &out); err != nil {
+			return nil, err
 		}
-		// Finance's item statuses are Draft, Active, Pending, Approved, Paid,
-		// Complete and Inactive; only Draft and Inactive are not for sale.
-		switch strings.ToLower(p.Status) {
-		case "draft", "inactive":
-		default:
-			p.Active = true
+		for _, it := range out.Items {
+			if notForSale[strings.ToLower(anyString(it["material_class"]))] {
+				continue
+			}
+			p := Product{
+				ID:          anyString(it["id"]),
+				Code:        anyString(it["code"]),
+				Name:        anyString(it["name"]),
+				Unit:        anyString(it["uom"]),
+				Description: anyString(it["description"]),
+				Price:       anyFloat(it["list_price"]),
+				Currency:    strings.ToUpper(anyString(it["currency"])),
+				Status:      strings.ToLower(anyString(it["status"])),
+			}
+			if p.Code == "" {
+				continue
+			}
+			if p.Name == "" {
+				p.Name = p.Code
+			}
+			if p.Currency == "" {
+				p.Currency = fallbackCurrency
+			}
+			p.Active = p.Status == "active"
+			products = append(products, p)
 		}
-		products = append(products, p)
+		if len(out.Items) < productPage {
+			break
+		}
 	}
 	return products, nil
 }

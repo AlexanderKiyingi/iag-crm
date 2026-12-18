@@ -125,7 +125,7 @@ func (h *API) quoteSendBlocked(c *gin.Context, id string) bool {
 var errFinancePricesUnavailable = errors.New("finance price list unavailable")
 
 // quotePriceList is the list the discount rule prices quote lines against:
-// finance's inventory items first (finance owns products), then the CRM's own
+// finance's stock items first (finance owns products), then the CRM's own
 // products for anything finance does not carry. When finance cannot be
 // reached, lines priced from the CRM's own list are still checked; only a
 // line whose code the CRM's list lacks is refused.
