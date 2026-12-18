@@ -14,27 +14,78 @@ import (
 	"github.com/iag/crm/backend/internal/models"
 )
 
-// UpsertOutletFromDMS syncs a DMS outlet into crm_outlets; returns upserted, pendingCreated.
-func (r *Repository) UpsertOutletFromDMS(ctx context.Context, o dmsclient.Outlet) (bool, bool, error) {
-	var exists bool
-	_ = r.db(ctx).QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM crm_outlets WHERE dms_ref = $1)`, o.ID).Scan(&exists)
-	if exists {
-		_, err := r.db(ctx).Exec(ctx, `
-			UPDATE crm_outlets SET name = $2, city = $3, segment = $4, health = $5, updated_at = NOW()
-			WHERE dms_ref = $1
-		`, o.ID, o.Name, o.Address, o.Channel, scoreToHealth(o.Score))
-		return false, false, err
+// SyncedOutlet is the CRM side of one DMS outlet after a sync or an inbound
+// dms.outlet.created: the crm_outlets row that now stands for it.
+type SyncedOutlet struct {
+	ID             string // crm_outlets.id: what DMS stores as crm_ref
+	AccountID      string // crm_outlets.account_id; "" while no account is linked
+	Inserted       bool   // the CRM row was created by this call
+	PendingCreated bool   // a pending import was opened for a rep to be assigned
+}
+
+// UpsertOutletFromDMS syncs a DMS outlet into crm_outlets. An outlet already
+// copied gets the DMS name, address, channel and score; a new one is inserted
+// and opens a pending import.
+func (r *Repository) UpsertOutletFromDMS(ctx context.Context, o dmsclient.Outlet) (SyncedOutlet, error) {
+	var out SyncedOutlet
+	err := r.db(ctx).QueryRow(ctx, `
+		UPDATE crm_outlets SET name = $2, city = $3, segment = $4, health = $5, updated_at = NOW()
+		WHERE dms_ref = $1
+		RETURNING id::text, COALESCE(account_id::text, '')
+	`, o.ID, o.Name, o.Address, o.Channel, scoreToHealth(o.Score)).Scan(&out.ID, &out.AccountID)
+	if err == nil {
+		return out, nil
 	}
-	id := r.NewID()
-	_, err := r.db(ctx).Exec(ctx, `
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return out, err
+	}
+	return r.insertOutletFromDMS(ctx, o)
+}
+
+// EnsureOutletFromDMS makes sure a DMS outlet has a crm_outlets row, without
+// touching one that exists. dms.outlet.created carries only an id and a name,
+// so an existing row keeps what the last full sync wrote.
+func (r *Repository) EnsureOutletFromDMS(ctx context.Context, dmsOutletID, name string) (SyncedOutlet, error) {
+	var out SyncedOutlet
+	err := r.db(ctx).QueryRow(ctx, `
+		SELECT id::text, COALESCE(account_id::text, '') FROM crm_outlets WHERE dms_ref = $1
+	`, dmsOutletID).Scan(&out.ID, &out.AccountID)
+	if err == nil {
+		return out, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return out, err
+	}
+	return r.insertOutletFromDMS(ctx, dmsclient.Outlet{ID: dmsOutletID, Name: name})
+}
+
+// insertOutletFromDMS adds the CRM row and its pending import. dms_ref is
+// UNIQUE, so a sync and an inbound event racing on one outlet leave a single
+// row: the loser reads the winner's.
+func (r *Repository) insertOutletFromDMS(ctx context.Context, o dmsclient.Outlet) (SyncedOutlet, error) {
+	var out SyncedOutlet
+	name := strings.TrimSpace(o.Name)
+	if name == "" {
+		name = "DMS outlet"
+	}
+	err := r.db(ctx).QueryRow(ctx, `
 		INSERT INTO crm_outlets (id, name, dms_ref, city, segment, health, owner, created_at, updated_at)
 		VALUES ($1,$2,$3,$4,$5,$6,'',NOW(),NOW())
-	`, id, o.Name, o.ID, o.Address, o.Channel, scoreToHealth(o.Score))
-	if err != nil {
-		return false, false, err
+		ON CONFLICT (dms_ref) DO NOTHING
+		RETURNING id::text
+	`, r.NewID(), name, o.ID, o.Address, o.Channel, scoreToHealth(o.Score)).Scan(&out.ID)
+	switch {
+	case errors.Is(err, pgx.ErrNoRows):
+		err = r.db(ctx).QueryRow(ctx, `
+			SELECT id::text, COALESCE(account_id::text, '') FROM crm_outlets WHERE dms_ref = $1
+		`, o.ID).Scan(&out.ID, &out.AccountID)
+		return out, err
+	case err != nil:
+		return out, err
 	}
-	pending, err := r.EnsurePendingImport(ctx, o.ID, o.Name)
-	return true, pending, err
+	out.Inserted = true
+	out.PendingCreated, err = r.EnsurePendingImport(ctx, o.ID, name)
+	return out, err
 }
 
 func scoreToHealth(score string) int {

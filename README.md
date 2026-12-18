@@ -61,6 +61,8 @@ Cross-entity dropdowns in modals map to `GET /v1/lookups/{accounts|contacts|deal
 - Controlled vocabularies (`internal/models/vocab.go`): deal stage, lead/ticket/activity/contact status, ticket priority (P1–P4, drives SLA) and channel, 0–100 for score/probability, ISO currency codes. Out-of-vocabulary writes are 400.
 - `attrs` PATCH merges (null deletes a key); `attrs: null` clears the map.
 - Kafka events on `iag.commercial` when `EVENT_BUS_ENABLED=true` (deal updates, lead convert, bridge sync, tickets)
+- DMS outlet link: `crm.outlet.synced` (`dms_ref`, `crm_ref` = the CRM outlet record) goes out when the CRM first copies a DMS outlet, by bridge sync or `dms.outlet.created`; DMS stores it as `dms_outlets.crm_ref`. `POST /admin/bridge/sync?relink=1` re-announces every outlet (run once after enabling the link); DMS ignores repeats
+- With `CONSUMER_ENABLED=true` the CRM reads two topics: `iag.commercial` (group `CONSUMER_GROUP_ID`) and `iag.operations` (group `CONSUMER_GROUP_ID.operations`), where DMS publishes `dms.outlet.created`. That event creates the CRM outlet and its pending import at once, without waiting for a manual sync. The operations consumer handles only that type and keeps no dedupe rows (the handler is idempotent)
 - DMS/ERP/LIMS integration: bridge streams + stub enrichment on `/outlets/:id/360`, `/export-customers` (extend with live DMS in phase 2)
 
 ## Deployment

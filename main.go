@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	platformevents "github.com/alvor-technologies/iag-platform-go/events"
 	platformotel "github.com/alvor-technologies/iag-platform-go/otel"
 	platformserviceauth "github.com/alvor-technologies/iag-platform-go/serviceauth"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -163,7 +164,7 @@ func main() {
 	} else {
 		slog.Warn("ai copilot disabled: AI_API_URL is not set (production: http://iag-ai-platform.railway.internal:3007)")
 	}
-	bridgeSvc := &bridge.Service{Repo: repo, DMS: dmsClient}
+	bridgeSvc := &bridge.Service{Repo: repo, DMS: dmsClient, Events: eventBus}
 	integrationsSvc := integrations.New(repo, integrations.Config{
 		GoogleRedirectURL:    cfg.GoogleOAuthRedirectURL,
 		MicrosoftRedirectURL: cfg.MicrosoftOAuthRedirectURL,
@@ -177,25 +178,42 @@ func main() {
 	slog.Info("journey runner started", "interval", cfg.JourneyRunnerInterval)
 
 	if cfg.ConsumerEnabled && len(cfg.KafkaBrokers) > 0 {
-		consumer, closeDLQ, err := crmconsumer.New(crmconsumer.Options{
-			Brokers:  cfg.KafkaBrokers,
-			GroupID:  cfg.ConsumerGroupID,
-			DLQTopic: cfg.ConsumerDLQTopic,
-			Pool:     pool,
-			Handler:  &crmconsumer.Handler{Repo: repo},
-		})
-		if err != nil {
-			slog.Error("consumer init", "err", err)
-			os.Exit(1)
-		}
-		defer closeDLQ()
-		defer func() { _ = consumer.Close() }()
-		go func() {
-			if err := crmconsumer.Run(ctx, consumer); err != nil {
-				slog.Warn("consumer stopped", "err", err)
+		handler := &crmconsumer.Handler{Repo: repo, Events: eventBus}
+		// One consumer per topic: platform-go reads a single topic per reader.
+		// The operations reader gets its own group so a rebalance on one topic
+		// never stalls the other. dms.outlet.created arrives on iag.operations;
+		// everything else there is skipped without touching the database.
+		for _, sub := range []struct {
+			topic, group string
+			handler      platformevents.Handler
+			dedupe       platformevents.Dedupe
+		}{
+			{crmconsumer.CommercialTopic, cfg.ConsumerGroupID, handler, nil},
+			{crmconsumer.OperationsTopic, cfg.ConsumerGroupID + ".operations",
+				crmconsumer.OnlyTypes(handler, crmconsumer.TypeOutletCreated), platformevents.NoopDedupe{}},
+		} {
+			consumer, closeDLQ, err := crmconsumer.New(crmconsumer.Options{
+				Brokers:  cfg.KafkaBrokers,
+				Topic:    sub.topic,
+				GroupID:  sub.group,
+				DLQTopic: cfg.ConsumerDLQTopic,
+				Pool:     pool,
+				Handler:  sub.handler,
+				Dedupe:   sub.dedupe,
+			})
+			if err != nil {
+				slog.Error("consumer init", "topic", sub.topic, "err", err)
+				os.Exit(1)
 			}
-		}()
-		slog.Info("commercial consumer enabled", "group", cfg.ConsumerGroupID)
+			defer closeDLQ()
+			defer func() { _ = consumer.Close() }()
+			go func(topic string) {
+				if err := crmconsumer.Run(ctx, consumer); err != nil {
+					slog.Warn("consumer stopped", "topic", topic, "err", err)
+				}
+			}(sub.topic)
+			slog.Info("consumer enabled", "topic", sub.topic, "group", sub.group)
+		}
 	}
 
 	api := &handlers.API{

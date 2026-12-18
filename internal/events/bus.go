@@ -19,10 +19,14 @@ const (
 	Source          = "iag.crm"
 	TopicCommercial = "iag.commercial"
 
-	TypeDealUpdated    = "crm.deal.updated"
-	TypeDealWon        = "crm.deal.won"
-	TypeLeadConverted  = "crm.lead.converted"
-	TypeBridgeSynced   = "crm.bridge.synced"
+	TypeDealUpdated   = "crm.deal.updated"
+	TypeDealWon       = "crm.deal.won"
+	TypeLeadConverted = "crm.lead.converted"
+	TypeBridgeSynced  = "crm.bridge.synced"
+	// TypeOutletSynced tells DMS which CRM outlet record stands for one of its
+	// outlets (DMS stores it as dms_outlets.crm_ref). One per outlet per sync;
+	// DMS ignores a repeat that changes nothing.
+	TypeOutletSynced   = "crm.outlet.synced"
 	TypeTicketCreated  = "crm.ticket.created"
 	TypeTierRulesSaved = "crm.loyalty.tier_rules.saved"
 	TypeQuoteSent      = "crm.quote.sent"
