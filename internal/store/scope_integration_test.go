@@ -27,9 +27,7 @@ func TestIntegration_ScopeIsEnforcedInSQL(t *testing.T) {
 	if _, err := migrate.Up(ctx, pool, crmDB.Migrations()); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
-	if _, err := pool.Exec(ctx, `DELETE FROM crm_accounts`); err != nil {
-		t.Fatalf("clean: %v", err)
-	}
+	clearAccounts(t, pool)
 
 	repo := New(pool)
 	// Ids come from NewID rather than ACC-R1 literals: 0011 made crm_accounts.id
