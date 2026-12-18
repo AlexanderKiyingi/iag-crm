@@ -18,13 +18,18 @@ func TestIntegration_ComplaintKeepsTheDateItHappened(t *testing.T) {
 		t.Fatalf("clean: %v", err)
 	}
 	repo := New(pool)
+	// A ticket must name an existing customer (requireAccountRef).
+	acct, err := repo.CreateAccount(ctx, AccountInput{Name: uniq("Alpha Ltd")})
+	if err != nil {
+		t.Fatalf("create account: %v", err)
+	}
 
 	// A complaint logged today about last Friday's delivery. Before 0012 the
 	// only date a ticket had was created_at, so this read as today's incident.
 	happened := time.Date(2026, 3, 14, 9, 30, 0, 0, time.UTC)
 	ticket, err := repo.CreateTicket(ctx, TicketInput{
 		Subject:    "Short delivery",
-		Account:    "Alpha Ltd",
+		Account:    acct.Name,
 		OccurredAt: &happened,
 	})
 	if err != nil {
@@ -60,7 +65,7 @@ func TestIntegration_ComplaintKeepsTheDateItHappened(t *testing.T) {
 	// Omitted on create it falls back to now, not NULL: every row that existed
 	// before 0012 was backfilled from created_at, and a row written after it
 	// should not be the only undated one.
-	undated, err := repo.CreateTicket(ctx, TicketInput{Subject: "No date given"})
+	undated, err := repo.CreateTicket(ctx, TicketInput{Subject: "No date given", Account: acct.Name})
 	if err != nil {
 		t.Fatalf("create undated: %v", err)
 	}
@@ -131,11 +136,10 @@ func TestIntegration_ComplaintCanBeMovedToAnotherCustomer(t *testing.T) {
 func TestIntegration_LeadCarriesValueFollowUpAndAccount(t *testing.T) {
 	pool := testPool(t)
 	ctx := context.Background()
-	for _, table := range []string{"crm_leads", "crm_accounts"} {
-		if _, err := pool.Exec(ctx, `DELETE FROM `+table); err != nil {
-			t.Fatalf("clean %s: %v", table, err)
-		}
+	if _, err := pool.Exec(ctx, `DELETE FROM crm_leads`); err != nil {
+		t.Fatalf("clean crm_leads: %v", err)
 	}
+	clearAccounts(t, pool)
 	repo := New(pool)
 
 	alpha, err := repo.CreateAccount(ctx, AccountInput{Name: "Alpha Ltd"})
