@@ -156,12 +156,24 @@ func (h *API) AdminMonitoringBridge(c *gin.Context) {
 	})
 }
 
+// AdminBridgeSync runs the DMS outlet sync. ?relink=1 also re-announces every
+// outlet to DMS (crm.outlet.synced), for links it never recorded; run it once
+// after first enabling the link.
 func (h *API) AdminBridgeSync(c *gin.Context) {
-	h.recordAudit(c, "BridgeSync", "Admin POST /admin/bridge/sync")
+	relink := c.Query("relink") == "1" || c.Query("relink") == "true"
+	what := "Admin POST /admin/bridge/sync"
+	if relink {
+		what += "?relink=1"
+	}
+	h.recordAudit(c, "BridgeSync", what)
 	var res bridge.Result
 	var err error
 	if h.Bridge != nil {
-		res, err = h.Bridge.Sync(c.Request.Context())
+		if relink {
+			res, err = h.Bridge.Relink(c.Request.Context())
+		} else {
+			res, err = h.Bridge.Sync(c.Request.Context())
+		}
 	}
 	if err != nil {
 		apierr.JSONStatus(c, http.StatusBadGateway, "dms sync failed")

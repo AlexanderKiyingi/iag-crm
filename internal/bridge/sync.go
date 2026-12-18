@@ -31,12 +31,27 @@ type Result struct {
 	OutletsFetched  int       `json:"outlets_fetched"`
 	OutletsUpserted int       `json:"outlets_upserted"`
 	PendingCreated  int       `json:"pending_created"`
-	Events          int       `json:"events"`
-	Status          string    `json:"status"`
+	// LinksSent counts crm.outlet.synced events: new outlets on a normal
+	// sync, every outlet on a relink.
+	LinksSent int    `json:"links_sent"`
+	Events    int    `json:"events"`
+	Status    string `json:"status"`
 }
 
-// Sync pulls outlets from DMS and updates CRM bridge state.
+// Sync pulls outlets from DMS and updates CRM bridge state. Only outlets it
+// copies for the first time are announced to DMS (crm.outlet.synced).
 func (s *Service) Sync(ctx context.Context) (Result, error) {
+	return s.run(ctx, false)
+}
+
+// Relink is Sync that also re-announces every outlet the CRM already has, for
+// links DMS never recorded: outlets copied before crm.outlet.synced existed.
+// DMS writes nothing for an outlet whose crm_ref already matches.
+func (s *Service) Relink(ctx context.Context) (Result, error) {
+	return s.run(ctx, true)
+}
+
+func (s *Service) run(ctx context.Context, relink bool) (Result, error) {
 	res := Result{SyncedAt: time.Now().UTC(), Status: "connected"}
 	if s == nil || s.Repo == nil {
 		return res, fmt.Errorf("bridge service not configured")
@@ -68,7 +83,11 @@ func (s *Service) Sync(ctx context.Context) (Result, error) {
 			if synced.PendingCreated {
 				res.PendingCreated++
 			}
-			PublishOutletSynced(ctx, s.Events, o.ID, o.Name, synced)
+			if synced.Inserted || relink {
+				if PublishOutletSynced(ctx, s.Events, o.ID, o.Name, synced) {
+					res.LinksSent++
+				}
+			}
 		}
 		offset += len(outlets)
 		if offset >= total || len(outlets) == 0 {
@@ -78,19 +97,18 @@ func (s *Service) Sync(ctx context.Context) (Result, error) {
 	res.Events = res.OutletsUpserted + res.PendingCreated
 	_ = s.Repo.TouchBridgeStreams(ctx)
 	_ = s.Repo.AppendBridgeSyncLog(ctx, fmt.Sprintf(
-		"DMS sync complete: fetched=%d upserted=%d pending=%d",
-		res.OutletsFetched, res.OutletsUpserted, res.PendingCreated,
+		"DMS sync complete: fetched=%d upserted=%d pending=%d links_sent=%d",
+		res.OutletsFetched, res.OutletsUpserted, res.PendingCreated, res.LinksSent,
 	))
 	return res, nil
 }
 
-// PublishOutletSynced tells DMS which CRM outlet record stands for its outlet.
-// Every outlet is announced on every sync, so links made before this event
-// existed, or lost to a bus outage, heal on the next run; DMS writes nothing
-// when crm_ref already matches.
-func PublishOutletSynced(ctx context.Context, pub Publisher, dmsOutletID, name string, synced store.SyncedOutlet) {
+// PublishOutletSynced tells DMS which CRM outlet record stands for its outlet
+// and reports whether it sent anything. The bus writes through the CRM outbox,
+// which retries until delivery, so one announcement per new outlet is enough.
+func PublishOutletSynced(ctx context.Context, pub Publisher, dmsOutletID, name string, synced store.SyncedOutlet) bool {
 	if pub == nil || !pub.Enabled() || dmsOutletID == "" || synced.ID == "" {
-		return
+		return false
 	}
 	data := map[string]any{
 		"dms_ref":       dmsOutletID,
@@ -102,4 +120,5 @@ func PublishOutletSynced(ctx context.Context, pub Publisher, dmsOutletID, name s
 		data["crm_account_id"] = synced.AccountID
 	}
 	pub.PublishCommercial(ctx, events.TypeOutletSynced, data, dmsOutletID)
+	return true
 }

@@ -12,6 +12,7 @@ import (
 	"syscall"
 	"time"
 
+	platformevents "github.com/alvor-technologies/iag-platform-go/events"
 	platformotel "github.com/alvor-technologies/iag-platform-go/otel"
 	platformserviceauth "github.com/alvor-technologies/iag-platform-go/serviceauth"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -180,10 +181,16 @@ func main() {
 		handler := &crmconsumer.Handler{Repo: repo, Events: eventBus}
 		// One consumer per topic: platform-go reads a single topic per reader.
 		// The operations reader gets its own group so a rebalance on one topic
-		// never stalls the other. dms.outlet.created arrives on iag.operations.
-		for _, sub := range []struct{ topic, group string }{
-			{crmconsumer.CommercialTopic, cfg.ConsumerGroupID},
-			{crmconsumer.OperationsTopic, cfg.ConsumerGroupID + ".operations"},
+		// never stalls the other. dms.outlet.created arrives on iag.operations;
+		// everything else there is skipped without touching the database.
+		for _, sub := range []struct {
+			topic, group string
+			handler      platformevents.Handler
+			dedupe       platformevents.Dedupe
+		}{
+			{crmconsumer.CommercialTopic, cfg.ConsumerGroupID, handler, nil},
+			{crmconsumer.OperationsTopic, cfg.ConsumerGroupID + ".operations",
+				crmconsumer.OnlyTypes(handler, crmconsumer.TypeOutletCreated), platformevents.NoopDedupe{}},
 		} {
 			consumer, closeDLQ, err := crmconsumer.New(crmconsumer.Options{
 				Brokers:  cfg.KafkaBrokers,
@@ -191,7 +198,8 @@ func main() {
 				GroupID:  sub.group,
 				DLQTopic: cfg.ConsumerDLQTopic,
 				Pool:     pool,
-				Handler:  handler,
+				Handler:  sub.handler,
+				Dedupe:   sub.dedupe,
 			})
 			if err != nil {
 				slog.Error("consumer init", "topic", sub.topic, "err", err)

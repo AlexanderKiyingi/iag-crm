@@ -26,8 +26,8 @@ const (
 // Handler routes envelopes to per-type handlers.
 type Handler struct {
 	Repo *store.Repository
-	// Events, when set, answers dms.outlet.created with crm.outlet.synced so
-	// DMS records the link at once instead of at the next bridge sync.
+	// Events, when set, answers dms.outlet.created with crm.outlet.synced
+	// when it creates the CRM outlet, so DMS records the link at once.
 	Events bridge.Publisher
 }
 
@@ -99,7 +99,10 @@ func (h *Handler) handleOutletCreated(ctx context.Context, env platformevents.En
 		}
 		_ = h.Repo.AppendBridgeSyncLog(ctx, "Pending import from DMS outlet "+label)
 	}
-	bridge.PublishOutletSynced(ctx, h.Events, outletID, name, synced)
+	if synced.Inserted {
+		// An outlet the CRM already had was announced when it was copied.
+		bridge.PublishOutletSynced(ctx, h.Events, outletID, name, synced)
+	}
 	return nil
 }
 

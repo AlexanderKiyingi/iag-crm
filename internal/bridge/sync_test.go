@@ -61,3 +61,13 @@ func TestPublishOutletSyncedSkipsWhenItCannot(t *testing.T) {
 		t.Fatalf("published %d events, want none", len(off.sent)+len(on.sent))
 	}
 }
+
+func TestPublishOutletSyncedReportsWhetherItSent(t *testing.T) {
+	ctx := context.Background()
+	if PublishOutletSynced(ctx, nil, "OUT-7", "x", store.SyncedOutlet{ID: "crm-1"}) {
+		t.Fatal("reported a send with no bus")
+	}
+	if !PublishOutletSynced(ctx, &recordingPublisher{enabled: true}, "OUT-7", "x", store.SyncedOutlet{ID: "crm-1"}) {
+		t.Fatal("reported no send")
+	}
+}
