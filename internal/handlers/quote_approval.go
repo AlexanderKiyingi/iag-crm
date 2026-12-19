@@ -1,9 +1,11 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -76,12 +78,13 @@ func (h *API) guardQuoteApproval(c *gin.Context, id string, patch map[string]any
 	if v, ok := patch["currency"].(string); ok && strings.TrimSpace(v) != "" {
 		currency = v
 	}
-	list, err := h.Repo.QuotePriceList(c.Request.Context())
+	lines := quoteLinesFrom(rawLines)
+	list, err := h.quotePriceList(c.Request.Context(), lines)
 	if err != nil {
-		apierr.JSONStatus(c, http.StatusInternalServerError, "price list unavailable")
+		priceListFailed(c, err)
 		return false
 	}
-	if models.QuoteNeedsApproval(quoteLinesFrom(rawLines), currency, list) {
+	if models.QuoteNeedsApproval(lines, currency, list) {
 		patch["status"] = models.QuoteStatusInReview
 	}
 	return true
@@ -102,9 +105,9 @@ func (h *API) quoteSendBlocked(c *gin.Context, id string) bool {
 	if strings.EqualFold(cur.Status, models.QuoteStatusApproved) {
 		return false
 	}
-	list, err := h.Repo.QuotePriceList(c.Request.Context())
+	list, err := h.quotePriceList(c.Request.Context(), cur.LineItems)
 	if err != nil {
-		apierr.JSONStatus(c, http.StatusInternalServerError, "price list unavailable")
+		priceListFailed(c, err)
 		return true
 	}
 	if pct := models.QuoteMaxDiscountPct(cur.LineItems, cur.Currency, list); pct > models.QuoteDiscountApprovalPct {
@@ -114,4 +117,49 @@ func (h *API) quoteSendBlocked(c *gin.Context, id string) bool {
 		return true
 	}
 	return false
+}
+
+// errFinancePricesUnavailable: a quote line names a product only finance's
+// list carries, and finance could not be reached, so its discount cannot be
+// checked. Refusing beats letting an unchecked discount through.
+var errFinancePricesUnavailable = errors.New("finance price list unavailable")
+
+// quotePriceList is the list the discount rule prices quote lines against:
+// finance's stock items first (finance owns products), then the CRM's own
+// products for anything finance does not carry. When finance cannot be
+// reached, lines priced from the CRM's own list are still checked; only a
+// line whose code the CRM's list lacks is refused.
+func (h *API) quotePriceList(ctx context.Context, lines []models.QuoteLineItem) ([]models.PriceListEntry, error) {
+	local, err := h.Repo.QuotePriceList(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if h.Finance == nil || !h.Finance.Enabled() {
+		return local, nil
+	}
+	products, err := h.Finance.ListProducts(ctx, h.financeCurrency())
+	if err != nil {
+		for _, l := range lines {
+			if !models.LineCodeOnPriceList(l, local) {
+				slog.Warn("quote price list: finance unreachable for a finance-priced line", "code", l.LotRef, "err", err)
+				return nil, errFinancePricesUnavailable
+			}
+		}
+		return local, nil
+	}
+	list := make([]models.PriceListEntry, 0, len(products)+len(local))
+	for _, p := range products {
+		if p.Active {
+			list = append(list, models.PriceListEntry{Name: p.Name, SKU: p.Code, Price: p.Price, Currency: p.Currency})
+		}
+	}
+	return append(list, local...), nil
+}
+
+func priceListFailed(c *gin.Context, err error) {
+	if errors.Is(err, errFinancePricesUnavailable) {
+		apierr.JSONStatus(c, http.StatusServiceUnavailable, "finance's price list can't be reached, so this quote's discount can't be checked; try again shortly")
+		return
+	}
+	apierr.JSONStatus(c, http.StatusInternalServerError, "price list unavailable")
 }

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -175,6 +176,107 @@ func (c *Client) ListInvoices(ctx context.Context, limit, offset int) ([]map[str
 		return out.Items, nil
 	}
 	return out.Data, nil
+}
+
+// Product is one of finance's stock items as the CRM sells it: the code quote
+// lines carry (as lot_ref), its name and unit, and its list price.
+type Product struct {
+	ID          string  `json:"id"`
+	Code        string  `json:"code"`
+	Name        string  `json:"name"`
+	Unit        string  `json:"unit,omitempty"`
+	Description string  `json:"description,omitempty"`
+	Price       float64 `json:"price"`
+	Currency    string  `json:"currency,omitempty"`
+	Status      string  `json:"status"`
+	Active      bool    `json:"active"`
+}
+
+// notForSale are finance's item classes the CRM never sells. Finished goods,
+// raw materials (green coffee lots are sold as well as milled) and items
+// finance has not classified yet (every item copied from finance's old
+// inventory list) are offered.
+var notForSale = map[string]bool{"spare_part": true, "equipment": true, "consumable": true}
+
+// productPage is how many items one read asks for (finance's cap is 1000);
+// maxProductPages bounds the walk.
+const (
+	productPage     = 1000
+	maxProductPages = 20
+)
+
+// ListProducts reads finance's stock item master (GET /v1/stock-items), which
+// finance owns, and keeps the items the CRM can sell. Only active items are
+// for sale; drafts and retired items come back with Active false so a quote
+// that already names one still shows it. An item's price is its list price in
+// the item's currency, or fallbackCurrency when finance left it blank.
+func (c *Client) ListProducts(ctx context.Context, fallbackCurrency string) ([]Product, error) {
+	if !c.Enabled() {
+		return nil, fmt.Errorf("finance client not configured")
+	}
+	products := []Product{}
+	for page := 0; page < maxProductPages; page++ {
+		var out struct {
+			Items []map[string]any `json:"items"`
+		}
+		path := fmt.Sprintf("/v1/stock-items?limit=%d&offset=%d", productPage, page*productPage)
+		if err := c.getJSON(ctx, path, &out); err != nil {
+			return nil, err
+		}
+		for _, it := range out.Items {
+			if notForSale[strings.ToLower(anyString(it["material_class"]))] {
+				continue
+			}
+			p := Product{
+				ID:          anyString(it["id"]),
+				Code:        anyString(it["code"]),
+				Name:        anyString(it["name"]),
+				Unit:        anyString(it["uom"]),
+				Description: anyString(it["description"]),
+				Price:       anyFloat(it["list_price"]),
+				Currency:    strings.ToUpper(anyString(it["currency"])),
+				Status:      strings.ToLower(anyString(it["status"])),
+			}
+			if p.Code == "" {
+				continue
+			}
+			if p.Name == "" {
+				p.Name = p.Code
+			}
+			if p.Currency == "" {
+				p.Currency = fallbackCurrency
+			}
+			p.Active = p.Status == "active"
+			products = append(products, p)
+		}
+		if len(out.Items) < productPage {
+			break
+		}
+	}
+	return products, nil
+}
+
+func anyString(v any) string {
+	switch t := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(t)
+	default:
+		return strings.TrimSpace(fmt.Sprint(t))
+	}
+}
+
+func anyFloat(v any) float64 {
+	switch t := v.(type) {
+	case float64:
+		return t
+	case string:
+		f, _ := strconv.ParseFloat(strings.TrimSpace(strings.ReplaceAll(t, ",", "")), 64)
+		return f
+	default:
+		return 0
+	}
 }
 
 // GetInvoice reads a single billing invoice by id.

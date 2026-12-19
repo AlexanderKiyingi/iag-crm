@@ -125,6 +125,7 @@ func registerCommissionRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 // owning service, so no write routes are exposed here.
 func registerExternalRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/finance/invoices", auth.RequirePerm("accounts.read"), api.FinanceInvoicesList)
+	v1.GET("/finance/products", auth.RequireAnyPerm("records.read", "quotes.read", "deals.read"), api.FinanceProductsList)
 	v1.GET("/finance/invoices/:id", auth.RequirePerm("accounts.read"), api.FinanceInvoiceGet)
 	v1.GET("/procurement/vendors", auth.RequirePerm("accounts.read"), api.ProcurementVendorsList)
 	v1.GET("/procurement/purchase-orders", auth.RequirePerm("accounts.read"), api.ProcurementPurchaseOrdersList)
