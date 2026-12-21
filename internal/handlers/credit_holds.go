@@ -6,6 +6,8 @@ import (
 
 	"github.com/gin-gonic/gin"
 
+	"github.com/iag/crm/backend/internal/models"
+
 	"github.com/alvor-technologies/iag-platform-go/apierr"
 )
 
@@ -62,6 +64,39 @@ func (h *API) GetAccountCreditHold(c *gin.Context) {
 	if held {
 		resp["hold"] = hold
 		resp["message"] = hold.Message()
+		resp["warning"] = hold.WarningMessage()
 	}
 	c.JSON(http.StatusOK, resp)
+}
+
+// CreditHoldWarning is the non-blocking notice attached to quote responses.
+type CreditHoldWarning struct {
+	OnHold  bool   `json:"on_hold"`
+	Reason  string `json:"reason"`
+	Message string `json:"message"`
+}
+
+// quoteView is a quote plus, when its account is on Finance credit hold, a
+// warning. Creating and editing quotes is never refused for a hold.
+type quoteView struct {
+	models.Quote
+	CreditHold *CreditHoldWarning `json:"credit_hold,omitempty"`
+}
+
+// withCreditHoldWarning returns the quote with the warning when the switch is
+// on and the account is held. A failed lookup just omits the warning.
+func (h *API) withCreditHoldWarning(c *gin.Context, q models.Quote) quoteView {
+	v := quoteView{Quote: q}
+	if !h.Cfg.FinanceCreditHoldEnabled {
+		return v
+	}
+	hold, held, err := h.Repo.CreditHoldForAccount(c.Request.Context(), q.AccountID, q.Account)
+	if err != nil {
+		slog.ErrorContext(c.Request.Context(), "crm: credit hold check failed", "err", err)
+		return v
+	}
+	if held {
+		v.CreditHold = &CreditHoldWarning{OnHold: true, Reason: hold.Reason, Message: hold.WarningMessage()}
+	}
+	return v
 }

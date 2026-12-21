@@ -42,6 +42,20 @@ func (h CreditHold) Message() string {
 	return fmt.Sprintf("%s is on credit hold with Finance: %s. Ask Finance to release it.", who, strings.TrimRight(reason, ". "))
 }
 
+// WarningMessage is the calm note shown while a quote is being prepared: the
+// quote is allowed, only signing waits for Finance.
+func (h CreditHold) WarningMessage() string {
+	who := h.CustomerName
+	if who == "" {
+		who = h.CustomerCode
+	}
+	reason := strings.TrimSpace(h.Reason)
+	if reason == "" {
+		reason = "no reason given"
+	}
+	return fmt.Sprintf("%s is on credit hold with Finance: %s. The quote can be prepared, but it can't be signed until Finance releases the hold.", who, strings.TrimRight(reason, ". "))
+}
+
 func normCode(s string) string { return strings.ToUpper(strings.TrimSpace(s)) }
 
 // episodeOf reads the cycle number from `<type>:<entityId>:<code>:<episode>`.

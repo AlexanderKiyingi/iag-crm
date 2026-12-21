@@ -80,6 +80,8 @@ func TestIntegration_CreditHoldRefusesSigningAndWinning(t *testing.T) {
 		r.Use(func(c *gin.Context) {
 			c.Set(ctxkeys.Claims, &platformauth.Claims{Email: "rep@hold.test", Groups: []string{"crm-sales-rep"}})
 		})
+		r.POST("/quotes", api.CreateQuote)
+		r.GET("/quotes/:id", api.GetQuote)
 		r.POST("/quotes/:id/sign", api.SignQuote)
 		r.POST("/deals/:id/won", api.MarkDealWon)
 		r.GET("/accounts/:id/credit-hold", api.GetAccountCreditHold)
@@ -123,8 +125,32 @@ func TestIntegration_CreditHoldRefusesSigningAndWinning(t *testing.T) {
 	if c, b := do(on, http.MethodPost, "/quotes/"+quote(unlinked.ID).ID+"/sign"); c != http.StatusOK {
 		t.Fatalf("unlinked account: %d %s", c, b)
 	}
+	// Creating a quote for a held account is allowed, with a warning.
+	body := func(id string) string {
+		return `{"account_id":"` + id + `","currency":"USD","line_items":[{"description":"Washed AA","quantity":1,"unit":"bag","price":100}]}`
+	}
+	post := func(r *gin.Engine, payload string) (int, string) {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/quotes", strings.NewReader(payload))
+		req.Header.Set("Content-Type", "application/json")
+		r.ServeHTTP(w, req)
+		return w.Code, w.Body.String()
+	}
+	if c, b := post(on, body(linked.ID)); c != http.StatusCreated || !strings.Contains(b, `"credit_hold":{"on_hold":true,"reason":"Invoices 60 days overdue"`) ||
+		!strings.Contains(b, "The quote can be prepared, but it can't be signed until Finance releases the hold.") {
+		t.Fatalf("create while held: %d %s", c, b)
+	}
+	if c, b := do(on, http.MethodGet, "/quotes/"+q1.ID); c != 200 || !strings.Contains(b, `"credit_hold"`) {
+		t.Fatalf("get while held: %d %s", c, b)
+	}
+	if c, b := post(on, body(unlinked.ID)); c != http.StatusCreated || strings.Contains(b, "credit_hold") {
+		t.Fatalf("create unlinked: %d %s", c, b)
+	}
+	if c, b := post(off, body(linked.ID)); c != http.StatusCreated || strings.Contains(b, "credit_hold") {
+		t.Fatalf("create switch off: %d %s", c, b)
+	}
 	// Status endpoint.
-	if c, b := do(on, http.MethodGet, "/accounts/"+linked.ID+"/credit-hold"); c != 200 || !strings.Contains(b, `"on_hold":true`) {
+	if c, b := do(on, http.MethodGet, "/accounts/"+linked.ID+"/credit-hold"); c != 200 || !strings.Contains(b, `"on_hold":true`) || !strings.Contains(b, `"warning":"Kampala Premium Beverages is on credit hold with Finance: Invoices 60 days overdue. The quote can be prepared`) {
 		t.Fatalf("account status: %d %s", c, b)
 	}
 	// Deal won is refused too.
