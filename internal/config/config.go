@@ -44,6 +44,11 @@ type Config struct {
 	ConsumerEnabled           bool
 	ConsumerGroupID           string
 	ConsumerDLQTopic          string
+	// FinanceCreditHoldEnabled (FINANCE_CREDIT_HOLD_ENABLED) turns on the
+	// iag.finance consumer for customer credit holds and the refusal to sign a
+	// quote or win a deal for a held customer. Off by default.
+	FinanceCreditHoldEnabled bool
+	FinanceConsumerGroupID   string
 	JourneyRunnerInterval     time.Duration
 	GoogleOAuthRedirectURL    string
 	MicrosoftOAuthRedirectURL string
@@ -97,6 +102,8 @@ func Load() (Config, error) {
 		ConsumerEnabled:           strings.EqualFold(os.Getenv("CONSUMER_ENABLED"), "true"),
 		ConsumerGroupID:           envOr("CONSUMER_GROUP_ID", "iag.crm.commercial"),
 		ConsumerDLQTopic:          envOr("CONSUMER_DLQ_TOPIC", "iag.dlq.crm"),
+		FinanceCreditHoldEnabled:  strings.EqualFold(os.Getenv("FINANCE_CREDIT_HOLD_ENABLED"), "true"),
+		FinanceConsumerGroupID:    envOr("FINANCE_CONSUMER_GROUP_ID", "iag.crm.finance"),
 		JourneyRunnerInterval:     parseDuration("JOURNEY_RUNNER_INTERVAL", 30*time.Second),
 		GoogleOAuthRedirectURL:    oauthRedirectURL(publicAPI, envOr("GOOGLE_OAUTH_REDIRECT_URL", ""), "google"),
 		MicrosoftOAuthRedirectURL: oauthRedirectURL(publicAPI, envOr("MICROSOFT_OAUTH_REDIRECT_URL", ""), "microsoft"),

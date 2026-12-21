@@ -25,6 +25,12 @@ func (h *API) MarkDealWon(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_deals") {
 		return
 	}
+	if h.Cfg.FinanceCreditHoldEnabled {
+		if d, err := h.Repo.GetDeal(c.Request.Context(), c.Param("id")); err == nil &&
+			h.refuseIfOnCreditHold(c, d.AccountID, d.Account) {
+			return
+		}
+	}
 	// In a transaction so the stage change and the commission accrual written
 	// by store.afterDealWrite commit together.
 	var item models.Deal
@@ -103,6 +109,12 @@ func (h *API) SendQuote(c *gin.Context) {
 func (h *API) SignQuote(c *gin.Context) {
 	if !h.ownerMayWrite(c, "crm_quotes") {
 		return
+	}
+	if h.Cfg.FinanceCreditHoldEnabled {
+		if q, err := h.Repo.GetQuote(c.Request.Context(), c.Param("id")); err == nil &&
+			h.refuseIfOnCreditHold(c, q.AccountID, q.Account) {
+			return
+		}
 	}
 	item, err := h.Repo.SetQuoteStatus(c.Request.Context(), c.Param("id"), models.QuoteStatusSigned)
 	if err != nil {
