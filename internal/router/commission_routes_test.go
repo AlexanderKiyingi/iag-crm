@@ -79,6 +79,22 @@ func commissionEngine(api *handlers.API, claims *platformauth.Claims) *gin.Engin
 	return r
 }
 
+// commissionEngineWithChains mounts the stored-chain routes with claims injected.
+func commissionEngineWithChains(api *handlers.API, claims *platformauth.Claims) *gin.Engine {
+	gin.SetMode(gin.TestMode)
+	auth.SetStrictRBAC(true)
+	r := gin.New()
+	v1 := r.Group("/v1")
+	v1.Use(func(c *gin.Context) {
+		if claims != nil {
+			c.Set(ctxkeys.Claims, claims)
+		}
+		c.Next()
+	})
+	api.MountApprovalChains(v1)
+	return r
+}
+
 func do(t *testing.T, r *gin.Engine, method, path string, body any) (int, map[string]any) {
 	t.Helper()
 	var buf bytes.Buffer
