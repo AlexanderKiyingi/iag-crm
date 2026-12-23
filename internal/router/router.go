@@ -96,9 +96,23 @@ func registerDashboardRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.DELETE("/pipeline-stages/:stage", auth.RequirePerm("admin.update"), api.ResetPipelineStage)
 	v1.GET("/sales-targets/progress", auth.RequirePerm("deals.read"), api.GetSalesTargetProgress)
 	v1.GET("/sales-targets", auth.RequirePerm("deals.read"), api.ListSalesTargets)
-	v1.POST("/sales-targets", auth.RequirePerm("deals.update"), api.CreateSalesTarget)
-	v1.PATCH("/sales-targets/:id", auth.RequirePerm("deals.update"), api.PatchSalesTarget)
-	v1.DELETE("/sales-targets/:id", auth.RequirePerm("deals.update"), api.DeleteSalesTarget)
+	v1.POST("/sales-targets", auth.RequirePerm(handlers.PermSalesTargetsManage), api.CreateSalesTarget)
+	v1.PATCH("/sales-targets/:id", auth.RequirePerm(handlers.PermSalesTargetsManage), api.PatchSalesTarget)
+	v1.DELETE("/sales-targets/:id", auth.RequirePerm(handlers.PermSalesTargetsManage), api.DeleteSalesTarget)
+}
+
+// registerRoutingRoutes: territories and lead assignment rules. Anyone with
+// leads.read may see them; only managers (routing.manage) may change them.
+func registerRoutingRoutes(v1 *gin.RouterGroup, api *handlers.API) {
+	manage := auth.RequirePerm(handlers.PermRoutingManage)
+	v1.GET("/territories", auth.RequirePerm("leads.read"), api.ListTerritories)
+	v1.POST("/territories", manage, api.CreateTerritory)
+	v1.PATCH("/territories/:id", manage, api.PatchTerritory)
+	v1.DELETE("/territories/:id", manage, api.DeleteTerritory)
+	v1.GET("/assignment-rules", auth.RequirePerm("leads.read"), api.ListAssignmentRules)
+	v1.POST("/assignment-rules", manage, api.CreateAssignmentRule)
+	v1.PATCH("/assignment-rules/:id", manage, api.PatchAssignmentRule)
+	v1.DELETE("/assignment-rules/:id", manage, api.DeleteAssignmentRule)
 }
 
 // registerCommissionRoutes: plans, accruals on won deals, approval and payout.
@@ -172,10 +186,7 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.POST("/leads/:id/convert", auth.RequirePerm("leads.update"), auth.RequirePerm("deals.create"), api.ConvertLead)
 	v1.POST("/leads/:id/score", auth.RequirePerm("leads.update"), api.ScoreLead)
 
-	v1.GET("/territories", auth.RequirePerm("leads.read"), api.ListTerritories)
-	v1.POST("/territories", auth.RequirePerm("leads.update"), api.CreateTerritory)
-	v1.GET("/assignment-rules", auth.RequirePerm("leads.read"), api.ListAssignmentRules)
-	v1.POST("/assignment-rules", auth.RequirePerm("leads.update"), api.CreateAssignmentRule)
+	registerRoutingRoutes(v1, api)
 
 	v1.GET("/deals", auth.RequirePerm("deals.read"), api.ListDeals)
 	v1.POST("/deals", auth.RequirePerm("deals.create"), api.CreateDeal)

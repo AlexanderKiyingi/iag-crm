@@ -45,6 +45,13 @@ func PermissionDescriptors() []PermissionDescriptor {
 		PermissionDescriptor{Name: "commissions.read", Description: "View commission plans and accruals"},
 		PermissionDescriptor{Name: "commissions.manage", Description: "Manage commission plans; approve and pay commissions"},
 	)
+	// Manager-only authorities (crm-administrator, crm-sales-manager): setting
+	// sales targets, and maintaining territories and lead assignment rules.
+	// Reads stay on deals.read and leads.read.
+	out = append(out,
+		PermissionDescriptor{Name: "sales_targets.manage", Description: "Set and change sales targets"},
+		PermissionDescriptor{Name: "routing.manage", Description: "Manage territories and lead assignment rules"},
+	)
 	return out
 }
 
