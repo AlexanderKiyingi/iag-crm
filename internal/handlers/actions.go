@@ -27,7 +27,7 @@ func (h *API) MarkDealWon(c *gin.Context) {
 	}
 	if h.Cfg.FinanceCreditHoldEnabled {
 		if d, err := h.Repo.GetDeal(c.Request.Context(), c.Param("id")); err == nil &&
-			h.refuseIfOnCreditHold(c, d.AccountID, d.Account) {
+			h.refuseIfOnCreditHold(c, d.AccountID, d.Account, creditOrder{Amount: d.Amount, Currency: d.Currency, Ref: d.Ref}) {
 			return
 		}
 	}
@@ -112,7 +112,7 @@ func (h *API) SignQuote(c *gin.Context) {
 	}
 	if h.Cfg.FinanceCreditHoldEnabled {
 		if q, err := h.Repo.GetQuote(c.Request.Context(), c.Param("id")); err == nil &&
-			h.refuseIfOnCreditHold(c, q.AccountID, q.Account) {
+			h.refuseIfOnCreditHold(c, q.AccountID, q.Account, creditOrder{Amount: q.Total, Currency: q.Currency, Ref: q.Ref}) {
 			return
 		}
 	}

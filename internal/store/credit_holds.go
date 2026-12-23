@@ -59,6 +59,15 @@ func (h CreditHold) holds(source string) bool {
 	return false
 }
 
+// OnlyCreditLimit is true when the credit limit is the one thing holding the
+// customer: a dunning hold, or both, is never lifted by a per-order override.
+func (h CreditHold) OnlyCreditLimit() bool {
+	return h.holds(CreditSourceCreditLimit) && !h.holds(CreditSourceDunning)
+}
+
+// Name is the customer's name, or its code when Finance sent no name.
+func (h CreditHold) Name() string { return h.who() }
+
 func (h CreditHold) who() string {
 	if h.CustomerName != "" {
 		return h.CustomerName

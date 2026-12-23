@@ -11,44 +11,50 @@ import (
 )
 
 type Config struct {
-	ServiceName               string
-	Addr                      string
-	Environment               string
-	DatabaseURL               string
-	JWTIssuer                 string
-	JWKSURL                   string
-	Audience                  string
-	ServiceClientID           string
-	ServiceClientSecret       string
-	AuthTokenURL              string
-	AuthServiceURL            string
-	GatewayAPIPrefix          string
-	CORSOrigin                string
-	PublicAPIURL              string
-	UsersAPIURL               string
-	FinanceAPIURL             string
+	ServiceName         string
+	Addr                string
+	Environment         string
+	DatabaseURL         string
+	JWTIssuer           string
+	JWKSURL             string
+	Audience            string
+	ServiceClientID     string
+	ServiceClientSecret string
+	AuthTokenURL        string
+	AuthServiceURL      string
+	GatewayAPIPrefix    string
+	CORSOrigin          string
+	PublicAPIURL        string
+	UsersAPIURL         string
+	FinanceAPIURL       string
 	// FinanceBaseCurrency is the currency finance's item prices are in
 	// (finance's BASE_CURRENCY), so quote prices are compared like for like.
-	FinanceBaseCurrency       string
-	ProcurementAPIURL         string
-	DMSAPIURL                 string
-	ContractsAPIURL           string
-	AIAPIURL                  string
-	AIAudience                string
-	AutoMigrate               bool
-	SeedOnEmpty               bool
-	ReadTimeout               time.Duration
-	WriteTimeout              time.Duration
-	KafkaBrokers              []string
-	EventBusEnabled           bool
-	ConsumerEnabled           bool
-	ConsumerGroupID           string
-	ConsumerDLQTopic          string
+	FinanceBaseCurrency string
+	ProcurementAPIURL   string
+	DMSAPIURL           string
+	ContractsAPIURL     string
+	AIAPIURL            string
+	AIAudience          string
+	AutoMigrate         bool
+	SeedOnEmpty         bool
+	ReadTimeout         time.Duration
+	WriteTimeout        time.Duration
+	KafkaBrokers        []string
+	EventBusEnabled     bool
+	ConsumerEnabled     bool
+	ConsumerGroupID     string
+	ConsumerDLQTopic    string
 	// FinanceCreditHoldEnabled (FINANCE_CREDIT_HOLD_ENABLED) turns on the
 	// iag.finance consumer for customer credit holds and the refusal to sign a
 	// quote or win a deal for a held customer. Off by default.
 	FinanceCreditHoldEnabled bool
-	FinanceConsumerGroupID   string
+	// FinanceCreditCheckEnabled (FINANCE_CREDIT_CHECK_ENABLED) makes signing a
+	// quote or winning a deal for an account held only for being over its
+	// credit limit ask Finance's credit-check (needs FINANCE_API_URL), so a
+	// per-order override can let it through. Off by default: it is refused as
+	// before.
+	FinanceCreditCheckEnabled bool
+	FinanceConsumerGroupID    string
 	JourneyRunnerInterval     time.Duration
 	GoogleOAuthRedirectURL    string
 	MicrosoftOAuthRedirectURL string
@@ -102,6 +108,7 @@ func Load() (Config, error) {
 		ConsumerEnabled:           strings.EqualFold(os.Getenv("CONSUMER_ENABLED"), "true"),
 		ConsumerGroupID:           envOr("CONSUMER_GROUP_ID", "iag.crm.commercial"),
 		ConsumerDLQTopic:          envOr("CONSUMER_DLQ_TOPIC", "iag.dlq.crm"),
+		FinanceCreditCheckEnabled: strings.EqualFold(os.Getenv("FINANCE_CREDIT_CHECK_ENABLED"), "true"),
 		FinanceCreditHoldEnabled:  strings.EqualFold(os.Getenv("FINANCE_CREDIT_HOLD_ENABLED"), "true"),
 		FinanceConsumerGroupID:    envOr("FINANCE_CONSUMER_GROUP_ID", "iag.crm.finance"),
 		JourneyRunnerInterval:     parseDuration("JOURNEY_RUNNER_INTERVAL", 30*time.Second),
