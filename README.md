@@ -97,3 +97,15 @@ CRM_SMOKE_TOKEN=<jwt> sh services/commercial/crm/scripts/smoke_test.sh
 ## Environment
 
 See [`.env.example`](.env.example). Every request requires a Bearer JWT with `aud=iag.crm`. Production also requires `ALLOWED_ORIGINS` and `SERVICE_CLIENT_SECRET`.
+
+## Finance credit holds
+
+`FINANCE_CREDIT_HOLD_ENABLED=true` refuses signing a quote and marking a deal won for an account whose Finance customer is on hold (iag.finance events); preparing a quote only shows a warning. A dunning hold always refuses.
+
+An account held **only for being over its credit limit** can still be signed or won when Finance has allowed that one order. With `FINANCE_CREDIT_CHECK_ENABLED=true` (default off) and `FINANCE_API_URL` set, `SignQuote` and `MarkDealWon` ask Finance (`POST /v1/ar/customers/{code}/credit-check`, service token, `source: "crm"`, the quote total or deal amount, `orderRef` = the quote or deal ref, the user's email as `raisedBy`) instead of refusing:
+
+- Finance allows it (an override for that quote/deal ref covers it, or exposure has fallen): it goes ahead.
+- Finance refuses: 409 with the usual "over its credit limit" message.
+- Finance cannot be reached (or answers an error): 503 "The credit check ... couldn't be done just now ... try again". Fail closed, for credit-limit holds only.
+
+With the check off, or no `FINANCE_API_URL`, behaviour is the refusal described above. A local database error reading the hold still lets the action through (fail open).

@@ -183,15 +183,22 @@ func main() {
 		// The operations reader gets its own group so a rebalance on one topic
 		// never stalls the other. dms.outlet.created arrives on iag.operations;
 		// everything else there is skipped without touching the database.
-		for _, sub := range []struct {
+		type subscription struct {
 			topic, group string
 			handler      platformevents.Handler
 			dedupe       platformevents.Dedupe
-		}{
+		}
+		subs := []subscription{
 			{crmconsumer.CommercialTopic, cfg.ConsumerGroupID, handler, nil},
 			{crmconsumer.OperationsTopic, cfg.ConsumerGroupID + ".operations",
 				crmconsumer.OnlyTypes(handler, crmconsumer.TypeOutletCreated), platformevents.NoopDedupe{}},
-		} {
+		}
+		// Finance's credit holds: its own group, default dedupe table.
+		if cfg.FinanceCreditHoldEnabled {
+			subs = append(subs, subscription{crmconsumer.FinanceTopic, cfg.FinanceConsumerGroupID,
+				&crmconsumer.FinanceHandler{Repo: repo}, nil})
+		}
+		for _, sub := range subs {
 			consumer, closeDLQ, err := crmconsumer.New(crmconsumer.Options{
 				Brokers:  cfg.KafkaBrokers,
 				Topic:    sub.topic,

@@ -527,7 +527,7 @@ func (h *API) CreateQuote(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create quote failed")
 		return
 	}
-	c.JSON(http.StatusCreated, item)
+	c.JSON(http.StatusCreated, h.withCreditHoldWarning(c, item))
 }
 
 func (h *API) GetQuote(c *gin.Context) {
@@ -543,7 +543,7 @@ func (h *API) GetQuote(c *gin.Context) {
 	if !enforceOwner(c, item.Owner) {
 		return
 	}
-	c.JSON(http.StatusOK, item)
+	c.JSON(http.StatusOK, h.withCreditHoldWarning(c, item))
 }
 
 func (h *API) PatchQuote(c *gin.Context) {
@@ -572,7 +572,7 @@ func (h *API) PatchQuote(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "QuoteUpdated", store.AuditDetail("quote", item.ID, "updated"))
-	c.JSON(http.StatusOK, item)
+	c.JSON(http.StatusOK, h.withCreditHoldWarning(c, item))
 }
 
 func (h *API) ListActivities(c *gin.Context) {
