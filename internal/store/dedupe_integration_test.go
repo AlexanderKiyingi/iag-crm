@@ -195,7 +195,7 @@ func TestIntegration_MergeAccountsRepointsEverything(t *testing.T) {
 	if err != nil {
 		t.Fatalf("get survivor: %v", err)
 	}
-	if acct.Email != "ops@acme.ug" || acct.Phone != "0772000111" || acct.Country != "UG" || acct.CreditLimit != 5000 || acct.Code != "CUS-0042" {
+	if acct.Email != "ops@acme.ug" || acct.Phone != "0772000111" || acct.Country != "UG" || acct.LegacyCreditLimit != 5000 || acct.Code != "CUS-0042" {
 		t.Errorf("blank survivor fields not filled from the first duplicate: %+v (filled %v)", acct, res.Filled)
 	}
 	if n := f.count(`SELECT COUNT(*)::int FROM crm_audit_entries WHERE action = 'AccountsMerged' AND detail LIKE '%' || $1 || '%' AND user_name = 'tester'`, survivor); n != 1 {

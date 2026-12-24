@@ -152,6 +152,7 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.POST("/accounts", auth.RequirePerm("accounts.create"), api.CreateAccount)
 	v1.GET("/accounts/:id", auth.RequirePerm("accounts.read"), api.GetAccount)
 	v1.GET("/accounts/:id/credit-hold", auth.RequirePerm("accounts.read"), api.GetAccountCreditHold)
+	v1.GET("/accounts/:id/finance-credit", auth.RequirePerm("accounts.read"), api.GetAccountFinanceCredit)
 	v1.GET("/credit-holds", auth.RequirePerm("accounts.read"), api.ListCreditHolds)
 	v1.GET("/credit-holds/:code", auth.RequirePerm("accounts.read"), api.GetCreditHold)
 	v1.GET("/accounts/:id/360", auth.RequirePerm("accounts.read"), api.GetAccount360)
@@ -337,6 +338,7 @@ func registerAdminRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 		admin.GET("/monitoring/activity", auth.RequirePerm("admin.read"), api.AdminMonitoringActivity)
 		admin.GET("/monitoring/bridge", auth.RequirePerm("admin.read"), api.AdminMonitoringBridge)
 		admin.POST("/bridge/sync", auth.RequirePerm("admin.update"), api.AdminBridgeSync)
+		admin.POST("/credit-limits/suggest-to-finance", auth.RequirePerm("admin.update"), api.SuggestCreditLimitsToFinance)
 	}
 }
 

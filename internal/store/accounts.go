@@ -404,7 +404,7 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 		a.Currency = *currency
 	}
 	if creditLimit != nil {
-		a.CreditLimit = *creditLimit
+		a.LegacyCreditLimit = *creditLimit
 	}
 	if dmsRef != nil {
 		a.DmsRef = *dmsRef
@@ -541,7 +541,6 @@ type AccountInput struct {
 	FinanceCustomerRef string   `json:"finance_customer_ref"`
 	Amount             float64  `json:"amount"`
 	Currency           string   `json:"currency"`
-	CreditLimit        float64  `json:"credit_limit"`
 	// Attrs carries custom field values. See db/migrations/0026_sales_setup.sql.
 	Attrs map[string]any `json:"attrs"`
 }
@@ -566,13 +565,13 @@ func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models
 	_, err := r.db(ctx).Exec(ctx, `
 		INSERT INTO crm_accounts (
 			id, code, name, account_type, country, segment, owner, value_display,
-			value_amount, value_currency, credit_limit, health_score, status, dms_bridged,
+			value_amount, value_currency, health_score, status, dms_bridged,
 			dms_ref, email, phone, address, latitude, longitude,
 			billing_org_id, billing_identity_id, finance_customer_ref, attrs,
 			last_touch_at, created_at, updated_at
-		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$25,$24,$24,$24)
+		) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$24,$23,$23,$23)
 	`, id, code, in.Name, in.Type, in.Country, in.Segment, in.Owner, in.Value,
-		nullFloat(in.Amount), nullStr(in.Currency), in.CreditLimit, in.Health, in.Status, in.Bridged,
+		nullFloat(in.Amount), nullStr(in.Currency), in.Health, in.Status, in.Bridged,
 		nullStr(in.DmsRef), in.Email, in.Phone, in.Address, in.Latitude, in.Longitude,
 		nullStr(in.BillingOrgID), nullStr(in.BillingIdentityID), nullStr(in.FinanceCustomerRef), now,
 		encodeAttrs(in.Attrs))
@@ -602,16 +601,6 @@ func (r *Repository) PatchAccount(ctx context.Context, id string, patch map[stri
 	}
 	if v, ok := patch["currency"].(string); ok {
 		add("value_currency", nullStr(v))
-	}
-	switch v := patch["credit_limit"].(type) {
-	case float64:
-		add("credit_limit", v)
-	case int:
-		add("credit_limit", float64(v))
-	case string:
-		if n, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil {
-			add("credit_limit", n)
-		}
 	}
 	if v, ok := patch["country"].(string); ok {
 		add("country", v)
