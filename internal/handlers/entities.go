@@ -43,6 +43,9 @@ func (h *API) GetAccount(c *gin.Context) {
 }
 
 func (h *API) CreateAccount(c *gin.Context) {
+	if refuseCreditLimitInBody(c) {
+		return
+	}
 	var in store.AccountInput
 	if err := bindJSONCoerced(c, &in); err != nil || in.Name == "" {
 		badRequest(c, "name is required")
@@ -80,6 +83,9 @@ func (h *API) PatchAccount(c *gin.Context) {
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
+		return
+	}
+	if refuseCreditLimitWrite(c, patch) {
 		return
 	}
 	wasStatus := ""
