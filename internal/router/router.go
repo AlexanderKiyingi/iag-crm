@@ -337,6 +337,7 @@ func registerAdminRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 		admin.GET("/monitoring/summary", auth.RequirePerm("admin.read"), api.AdminMonitoringSummary)
 		admin.GET("/monitoring/activity", auth.RequirePerm("admin.read"), api.AdminMonitoringActivity)
 		admin.GET("/monitoring/bridge", auth.RequirePerm("admin.read"), api.AdminMonitoringBridge)
+		admin.GET("/settings", auth.RequirePerm("admin.read"), gin.WrapF(handlers.SettingsRegistry(api.Cfg).Handler()))
 		admin.POST("/bridge/sync", auth.RequirePerm("admin.update"), api.AdminBridgeSync)
 		admin.POST("/credit-limits/suggest-to-finance", auth.RequirePerm("admin.update"), api.SuggestCreditLimitsToFinance)
 	}
