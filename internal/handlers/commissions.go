@@ -173,6 +173,9 @@ func (h *API) CommissionSummary(c *gin.Context) {
 }
 
 func (h *API) ApproveCommission(c *gin.Context) {
+	if h.commissionApprovalDenied(c, c.Param("id")) {
+		return
+	}
 	by := callerEmail(c)
 	if by == "" {
 		by = auth.ActorName(c)

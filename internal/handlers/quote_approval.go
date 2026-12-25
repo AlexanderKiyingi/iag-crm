@@ -46,20 +46,46 @@ func quoteLinesFrom(raw any) []models.QuoteLineItem {
 //   - Anyone else who re-prices an approved quote past the discount limit
 //     sends it back to `in_review`: the approval was for the old prices.
 func (h *API) guardQuoteApproval(c *gin.Context, id string, patch map[string]any) bool {
-	approver := callerMayApproveQuotes(c)
+	// Whether the caller may approve is worked out only when the PATCH needs
+	// it (an approval, or new lines): with stored chains it may read prices.
+	known, may := false, false
+	mayApprove := func() (ok, aborted bool) {
+		if !known {
+			var aborted bool
+			may, aborted = h.mayApproveQuote(c, id, h.quoteLinesForApproval(c, id, patch))
+			if aborted {
+				return false, true
+			}
+			known = true
+		}
+		return may, false
+	}
 	status, setsStatus := patch["status"].(string)
 	status = strings.ToLower(strings.TrimSpace(status))
-	if setsStatus && status == models.QuoteStatusApproved && !approver {
-		cur, err := h.Repo.GetQuote(c.Request.Context(), id)
-		if err == nil && strings.EqualFold(cur.Status, models.QuoteStatusApproved) {
-			// An edit form re-sends the status it was given; that is not an approval.
-		} else {
-			apierr.JSONStatus(c, http.StatusForbidden, "only a sales manager or administrator can approve a quote")
+	if setsStatus && status == models.QuoteStatusApproved {
+		approver, aborted := mayApprove()
+		if aborted {
 			return false
+		}
+		if !approver {
+			cur, err := h.Repo.GetQuote(c.Request.Context(), id)
+			if err == nil && strings.EqualFold(cur.Status, models.QuoteStatusApproved) {
+				// An edit form re-sends the status it was given; that is not an approval.
+			} else {
+				apierr.JSONStatus(c, http.StatusForbidden, "only a sales manager or administrator can approve a quote")
+				return false
+			}
 		}
 	}
 	rawLines, linesChanged := patch["line_items"]
-	if !linesChanged || approver {
+	if !linesChanged {
+		return true
+	}
+	approver, aborted := mayApprove()
+	if aborted {
+		return false
+	}
+	if approver {
 		return true
 	}
 	cur, err := h.Repo.GetQuote(c.Request.Context(), id)
@@ -84,7 +110,12 @@ func (h *API) guardQuoteApproval(c *gin.Context, id string, patch map[string]any
 		priceListFailed(c, err)
 		return false
 	}
-	if models.QuoteNeedsApproval(lines, currency, list) {
+	needs, _, err := h.quoteDiscountNeedsApproval(c.Request.Context(), models.QuoteMaxDiscountPct(lines, currency, list))
+	if err != nil {
+		chainDenied(c, err, "approves a discounted quote")
+		return false
+	}
+	if needs {
 		patch["status"] = models.QuoteStatusInReview
 	}
 	return true
@@ -110,10 +141,22 @@ func (h *API) quoteSendBlocked(c *gin.Context, id string) bool {
 		priceListFailed(c, err)
 		return true
 	}
-	if pct := models.QuoteMaxDiscountPct(cur.LineItems, cur.Currency, list); pct > models.QuoteDiscountApprovalPct {
+	pct := models.QuoteMaxDiscountPct(cur.LineItems, cur.Currency, list)
+	needs, from, err := h.quoteDiscountNeedsApproval(c.Request.Context(), pct)
+	if err != nil {
+		chainDenied(c, err, "approves a discounted quote")
+		return true
+	}
+	if needs {
+		if h.Chains != nil {
+			apierr.JSONStatus(c, http.StatusConflict, fmt.Sprintf(
+				"this quote is %.1f%% under list price (a sales manager must approve discounts of %.1f%% or more); a sales manager must approve it before it is sent",
+				pct, from))
+			return true
+		}
 		apierr.JSONStatus(c, http.StatusConflict, fmt.Sprintf(
 			"this quote is %.1f%% under list price (limit %.0f%%); a sales manager must approve it before it is sent",
-			pct, models.QuoteDiscountApprovalPct))
+			pct, from))
 		return true
 	}
 	return false

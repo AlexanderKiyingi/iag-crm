@@ -62,6 +62,8 @@ func New(opts Options) *gin.Engine {
 	registerExternalRoutes(v1, api)
 	registerSalesRoutes(v1, api)
 	registerCommissionRoutes(v1, api)
+	// Stored approval chains (APPROVAL_CHAINS_FROM_DB); nothing mounts while off.
+	api.MountApprovalChains(v1)
 	registerMarketingRoutes(v1, api)
 	registerEngagementRoutes(v1, api)
 	registerBridgeRoutes(v1, api)

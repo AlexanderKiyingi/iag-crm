@@ -18,7 +18,9 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	crmDB "github.com/iag/crm/backend/db"
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"github.com/iag/crm/backend/internal/aiclient"
+	"github.com/iag/crm/backend/internal/approvals"
 	"github.com/iag/crm/backend/internal/auth"
 	"github.com/iag/crm/backend/internal/bridge"
 	"github.com/iag/crm/backend/internal/config"
@@ -87,6 +89,18 @@ func main() {
 			slog.Error("seed", "err", err)
 			os.Exit(1)
 		}
+	}
+
+	var approvalChains *chainstore.Store
+	if cfg.ApprovalChainsFromDB {
+		// A store that cannot start would leave approvals on rules nobody is
+		// editing any more; refuse to start instead.
+		approvalChains, err = approvals.NewStore(context.Background(), pool)
+		if err != nil {
+			slog.Error("approval chains", "err", err)
+			os.Exit(1)
+		}
+		slog.Info("approval chains: stored chains on (APPROVAL_CHAINS_FROM_DB)")
 	}
 
 	ctx, cancelApp := context.WithCancel(context.Background())
@@ -229,6 +243,7 @@ func main() {
 		DMS: dmsClient, Contracts: contractsClient, AI: aiClient, Bridge: bridgeSvc,
 		Integrations: integrationsSvc,
 		Procurement:  procurementClient,
+		Chains:       approvalChains,
 	}
 	engine := router.New(router.Options{
 		Cfg:          cfg,

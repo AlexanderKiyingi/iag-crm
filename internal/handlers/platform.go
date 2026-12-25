@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"github.com/alvor-technologies/iag-platform-go/approvalchain/chainstore"
 	"net/http"
 	"strconv"
 	"strings"
@@ -36,6 +37,9 @@ type API struct {
 	Bridge       *bridge.Service
 	Integrations *integrations.Service
 	Procurement  *procurementclient.Client
+	// Chains holds the approval chains when APPROVAL_CHAINS_FROM_DB is on;
+	// nil keeps the rules in code.
+	Chains *chainstore.Store
 }
 
 func listOpts(c *gin.Context) store.ListOpts {

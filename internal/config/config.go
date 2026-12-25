@@ -36,14 +36,18 @@ type Config struct {
 	AIAPIURL            string
 	AIAudience          string
 	AutoMigrate         bool
-	SeedOnEmpty         bool
-	ReadTimeout         time.Duration
-	WriteTimeout        time.Duration
-	KafkaBrokers        []string
-	EventBusEnabled     bool
-	ConsumerEnabled     bool
-	ConsumerGroupID     string
-	ConsumerDLQTopic    string
+	// ApprovalChainsFromDB serves approval chains (the quote discount desk,
+	// commissions) from platform-go chainstore, editable and versioned, in
+	// place of the rules in code. APPROVAL_CHAINS_FROM_DB, off by default.
+	ApprovalChainsFromDB bool
+	SeedOnEmpty          bool
+	ReadTimeout          time.Duration
+	WriteTimeout         time.Duration
+	KafkaBrokers         []string
+	EventBusEnabled      bool
+	ConsumerEnabled      bool
+	ConsumerGroupID      string
+	ConsumerDLQTopic     string
 	// FinanceCreditHoldEnabled (FINANCE_CREDIT_HOLD_ENABLED) turns on the
 	// iag.finance consumer for customer credit holds and the refusal to sign a
 	// quote or win a deal for a held customer. Off by default.
@@ -101,6 +105,7 @@ func Load() (Config, error) {
 		AIAPIURL:                  aiAPIURL(env, envOr("AI_API_URL", "")),
 		AIAudience:                envOr("AI_AUDIENCE", "iag.ai-platform"),
 		AutoMigrate:               envOr("AUTO_MIGRATE", "true") != "false",
+		ApprovalChainsFromDB:      strings.EqualFold(os.Getenv("APPROVAL_CHAINS_FROM_DB"), "true"),
 		SeedOnEmpty:               seedOnEmpty(env),
 		ReadTimeout:               30 * time.Second,
 		WriteTimeout:              30 * time.Second,
