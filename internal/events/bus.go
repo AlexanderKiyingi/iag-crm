@@ -300,3 +300,7 @@ func warnNoNotifyRecipient() {
 		slog.Warn("crm alert dropped: no recipient and NOTIFY_DEFAULT_RECIPIENT is unset; crm.alert.raised events will not be emitted")
 	})
 }
+
+// NotifyChannel is the channel alerts that name none go out on (NOTIFY_CHANNEL,
+// default email), for the admin settings report.
+func NotifyChannel() string { return defaultNotifyChannel() }

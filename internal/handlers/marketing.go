@@ -380,6 +380,9 @@ func (h *API) ListExportCustomers(c *gin.Context) {
 }
 
 func (h *API) CreateExportCustomer(c *gin.Context) {
+	if refuseCreditLimitInBody(c) {
+		return
+	}
 	genericCreate(c, func(ctx *gin.Context, in map[string]any) (map[string]any, error) {
 		return h.Repo.CreateExportCustomer(ctx.Request.Context(), in)
 	})

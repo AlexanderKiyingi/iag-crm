@@ -43,6 +43,9 @@ func (h *API) GetAccount(c *gin.Context) {
 }
 
 func (h *API) CreateAccount(c *gin.Context) {
+	if refuseCreditLimitInBody(c) {
+		return
+	}
 	var in store.AccountInput
 	if err := bindJSONCoerced(c, &in); err != nil || in.Name == "" {
 		badRequest(c, "name is required")
@@ -80,6 +83,9 @@ func (h *API) PatchAccount(c *gin.Context) {
 	var patch map[string]any
 	if err := c.ShouldBindJSON(&patch); err != nil {
 		badRequest(c, "invalid body")
+		return
+	}
+	if refuseCreditLimitWrite(c, patch) {
 		return
 	}
 	wasStatus := ""
@@ -527,7 +533,7 @@ func (h *API) CreateQuote(c *gin.Context) {
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create quote failed")
 		return
 	}
-	c.JSON(http.StatusCreated, item)
+	c.JSON(http.StatusCreated, h.withCreditHoldWarning(c, item))
 }
 
 func (h *API) GetQuote(c *gin.Context) {
@@ -543,7 +549,7 @@ func (h *API) GetQuote(c *gin.Context) {
 	if !enforceOwner(c, item.Owner) {
 		return
 	}
-	c.JSON(http.StatusOK, item)
+	c.JSON(http.StatusOK, h.withCreditHoldWarning(c, item))
 }
 
 func (h *API) PatchQuote(c *gin.Context) {
@@ -572,7 +578,7 @@ func (h *API) PatchQuote(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "QuoteUpdated", store.AuditDetail("quote", item.ID, "updated"))
-	c.JSON(http.StatusOK, item)
+	c.JSON(http.StatusOK, h.withCreditHoldWarning(c, item))
 }
 
 func (h *API) ListActivities(c *gin.Context) {

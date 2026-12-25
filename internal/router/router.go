@@ -153,6 +153,10 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.POST("/accounts/:id/merge", auth.RequirePerm("accounts.update"), auth.RequirePerm("accounts.delete"), api.MergeAccounts)
 	v1.POST("/accounts", auth.RequirePerm("accounts.create"), api.CreateAccount)
 	v1.GET("/accounts/:id", auth.RequirePerm("accounts.read"), api.GetAccount)
+	v1.GET("/accounts/:id/credit-hold", auth.RequirePerm("accounts.read"), api.GetAccountCreditHold)
+	v1.GET("/accounts/:id/finance-credit", auth.RequirePerm("accounts.read"), api.GetAccountFinanceCredit)
+	v1.GET("/credit-holds", auth.RequirePerm("accounts.read"), api.ListCreditHolds)
+	v1.GET("/credit-holds/:code", auth.RequirePerm("accounts.read"), api.GetCreditHold)
 	v1.GET("/accounts/:id/360", auth.RequirePerm("accounts.read"), api.GetAccount360)
 	v1.PATCH("/accounts/:id", auth.RequirePerm("accounts.update"), api.PatchAccount)
 	v1.DELETE("/accounts/:id", auth.RequirePerm("accounts.delete"), api.DeleteAccount)
@@ -335,7 +339,9 @@ func registerAdminRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 		admin.GET("/monitoring/summary", auth.RequirePerm("admin.read"), api.AdminMonitoringSummary)
 		admin.GET("/monitoring/activity", auth.RequirePerm("admin.read"), api.AdminMonitoringActivity)
 		admin.GET("/monitoring/bridge", auth.RequirePerm("admin.read"), api.AdminMonitoringBridge)
+		admin.GET("/settings", auth.RequirePerm("admin.read"), gin.WrapF(handlers.SettingsRegistry(api.Cfg).Handler()))
 		admin.POST("/bridge/sync", auth.RequirePerm("admin.update"), api.AdminBridgeSync)
+		admin.POST("/credit-limits/suggest-to-finance", auth.RequirePerm("admin.update"), api.SuggestCreditLimitsToFinance)
 	}
 }
 

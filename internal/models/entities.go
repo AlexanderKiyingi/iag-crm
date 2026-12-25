@@ -48,7 +48,9 @@ type Account struct {
 	Phone              string    `json:"phone,omitempty"`
 	Address            string    `json:"address,omitempty"`
 	Currency           string    `json:"currency,omitempty"`
-	CreditLimit        float64   `json:"credit_limit"`
+	// LegacyCreditLimit is the limit once typed into the CRM: read-only history,
+	// used only to suggest limits to Finance, which holds the real one.
+	LegacyCreditLimit  float64   `json:"legacy_credit_limit"`
 	// Outlet / site coordinates for the CRM customer form (migration 0014).
 	Latitude           *float64  `json:"latitude,omitempty"`
 	Longitude          *float64  `json:"longitude,omitempty"`
