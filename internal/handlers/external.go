@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"log/slog"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -26,6 +27,7 @@ func (h *API) FinanceInvoicesList(c *gin.Context) {
 	opts := listOpts(c)
 	items, err := h.Finance.ListInvoices(c.Request.Context(), opts.Limit, opts.Offset)
 	if err != nil {
+		slog.Error("finance invoices unavailable", "err", err)
 		apierr.JSONStatus(c, http.StatusBadGateway, "finance invoices unavailable")
 		return
 	}
@@ -39,6 +41,7 @@ func (h *API) FinanceInvoiceGet(c *gin.Context) {
 	}
 	item, err := h.Finance.GetInvoice(c.Request.Context(), c.Param("id"))
 	if err != nil {
+		slog.Warn("finance invoice not read", "err", err)
 		notFound(c)
 		return
 	}
@@ -56,6 +59,7 @@ func (h *API) FinanceProductsList(c *gin.Context) {
 	}
 	items, err := h.Finance.ListProducts(c.Request.Context(), h.financeCurrency())
 	if err != nil {
+		slog.Error("finance products unavailable", "err", err)
 		apierr.JSONStatus(c, http.StatusBadGateway, "finance products unavailable")
 		return
 	}

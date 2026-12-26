@@ -12,7 +12,7 @@ import (
 // topics, migrations, seed data) nobody should change from a settings page.
 // settings_test.go fails when the code reads a variable that is in neither list.
 var hiddenSettings = []string{
-	"ENVIRONMENT", "APP_ENV", "SERVICE_NAME", "PORT", "HTTP_PORT", "ADDR", "LOG_LEVEL", "LOG_FORMAT",
+	"ENVIRONMENT", "APP_ENV", "SERVICE_NAME", "RAILWAY_PUBLIC_DOMAIN", "PORT", "HTTP_PORT", "ADDR", "LOG_LEVEL", "LOG_FORMAT",
 	"DATABASE_URL", "AUTO_MIGRATE", "SEED_ON_EMPTY",
 	"JWT_ISSUER", "JWKS_URL", "AUDIENCE", "AUTH_TOKEN_URL", "GATEWAY_API_PREFIX",
 	"SERVICE_CLIENT_ID", "SERVICE_CLIENT_SECRET", "INTEGRATION_TOKEN_SECRET", "AI_AUDIENCE",

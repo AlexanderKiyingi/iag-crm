@@ -55,6 +55,7 @@ func newTestCaller(api *API) testCaller {
 		r.POST("/personas", api.CreatePersona)
 		r.GET("/personas/:id", api.GetPersona)
 		r.PATCH("/personas/:id", api.PatchPersona)
+		r.PATCH("/quotes/:id", api.PatchQuote)
 		r.DELETE("/personas/:id", api.DeletePersona)
 		r.PATCH("/events/:id", api.PatchMarketingEvent)
 		r.POST("/events", api.CreateEvent)

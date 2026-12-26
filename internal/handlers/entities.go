@@ -277,6 +277,7 @@ func (h *API) CreateLead(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "LeadCreated", store.AuditDetail("lead", item.ID, "created"))
+	h.tellOwner(c, "", item.Owner, "New lead for you", item.Name, item.Ref, "/crm?view=leads&")
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -295,6 +296,7 @@ func (h *API) PatchLead(c *gin.Context) {
 		!patchCurrency(c, patch) {
 		return
 	}
+	before := h.ownerBefore(c, "crm_leads", patch)
 	item, err := h.Repo.PatchLead(c.Request.Context(), c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -305,6 +307,9 @@ func (h *API) PatchLead(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "LeadUpdated", store.AuditDetail("lead", item.ID, "updated"))
+	if _, ok := patch["owner"]; ok {
+		h.tellOwner(c, before, item.Owner, "New lead for you", item.Name, item.Ref, "/crm?view=leads&")
+	}
 	c.JSON(http.StatusOK, item)
 }
 
@@ -398,6 +403,7 @@ func (h *API) CreateDeal(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "DealCreated", store.AuditDetail("deal", item.ID, "created"))
+	h.tellOwner(c, "", item.Owner, "New deal for you", item.Name, item.Ref, "/crm?view=opportunities&")
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -417,6 +423,7 @@ func (h *API) PatchDeal(c *gin.Context) {
 		!validateDealPatchWorkspace(c, patch) {
 		return
 	}
+	before := h.ownerBefore(c, "crm_deals", patch)
 	var item models.Deal
 	if err := h.Repo.WithinTx(c.Request.Context(), func(ctx context.Context) error {
 		var e error
@@ -445,6 +452,9 @@ func (h *API) PatchDeal(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "DealUpdated", store.AuditDetail("deal", item.ID, "updated"))
+	if _, ok := patch["owner"]; ok {
+		h.tellOwner(c, before, item.Owner, "New deal for you", item.Name, item.Ref, "/crm?view=opportunities&")
+	}
 	if item.Stage == models.DealStageWon {
 		item = h.finalizeDealWon(c, item)
 	}
@@ -564,6 +574,12 @@ func (h *API) PatchQuote(c *gin.Context) {
 	if !h.guardQuoteApproval(c, c.Param("id"), patch) {
 		return
 	}
+	before := ""
+	if _, ok := patch["status"]; ok && h.Push != nil {
+		if cur, err := h.Repo.GetQuote(c.Request.Context(), c.Param("id")); err == nil {
+			before = cur.Status
+		}
+	}
 	item, err := h.Repo.PatchQuote(c.Request.Context(), c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -578,6 +594,9 @@ func (h *API) PatchQuote(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "QuoteUpdated", store.AuditDetail("quote", item.ID, "updated"))
+	if _, ok := patch["status"]; ok {
+		h.tellQuoteStatus(c, before, item)
+	}
 	c.JSON(http.StatusOK, h.withCreditHoldWarning(c, item))
 }
 
@@ -606,6 +625,7 @@ func (h *API) CreateActivity(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "ActivityCreated", store.AuditDetail("activity", item.ID, "created"))
+	h.tellOwner(c, "", item.Owner, "New activity for you", item.Subject, "", "/crm/activities")
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -683,6 +703,7 @@ func (h *API) CreateTicket(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "TicketCreated", store.AuditDetail("ticket", item.ID, "created"))
+	h.tellOwner(c, "", item.Owner, "New case for you", item.Subject, item.Ref, "/crm/cases?")
 	c.JSON(http.StatusCreated, item)
 }
 
@@ -701,6 +722,7 @@ func (h *API) PatchTicket(c *gin.Context) {
 		!patchVocab(c, patch, "channel", models.TicketChannels) {
 		return
 	}
+	before := h.ownerBefore(c, "crm_tickets", patch)
 	item, err := h.Repo.PatchTicket(c.Request.Context(), c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -715,6 +737,9 @@ func (h *API) PatchTicket(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "TicketUpdated", store.AuditDetail("ticket", item.ID, "updated"))
+	if _, ok := patch["owner"]; ok {
+		h.tellOwner(c, before, item.Owner, "New case for you", item.Subject, item.Ref, "/crm/cases?")
+	}
 	c.JSON(http.StatusOK, item)
 }
 
@@ -893,6 +918,7 @@ func (h *API) PatchActivity(c *gin.Context) {
 	if !guardOwnerPatch(c, patch) || !patchVocab(c, patch, "status", models.ActivityStatuses) {
 		return
 	}
+	before := h.ownerBefore(c, "crm_activities", patch)
 	item, err := h.Repo.PatchActivity(c.Request.Context(), c.Param("id"), patch)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
@@ -907,6 +933,9 @@ func (h *API) PatchActivity(c *gin.Context) {
 		return
 	}
 	h.recordAudit(c, "ActivityUpdated", store.AuditDetail("activity", item.ID, "updated"))
+	if _, ok := patch["owner"]; ok {
+		h.tellOwner(c, before, item.Owner, "New activity for you", item.Subject, "", "/crm/activities")
+	}
 	c.JSON(http.StatusOK, item)
 }
 

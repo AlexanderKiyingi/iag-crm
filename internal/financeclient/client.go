@@ -326,3 +326,33 @@ func (c *Client) getJSON(ctx context.Context, path string, dest any) error {
 	}
 	return json.Unmarshal(raw, dest)
 }
+
+// ExchangeRate is units of finance's base currency per 1 unit of Currency.
+type ExchangeRate struct {
+	Currency string
+	Rate     float64
+	AsOf     string // YYYY-MM-DD
+}
+
+// ExchangeRates reads finance's rate register (GET /v1/fx/rates) and its base currency.
+func (c *Client) ExchangeRates(ctx context.Context) (string, []ExchangeRate, error) {
+	if !c.Enabled() {
+		return "", nil, fmt.Errorf("finance client not configured")
+	}
+	var out struct {
+		Base  string           `json:"baseCurrency"`
+		Rates []map[string]any `json:"rates"`
+	}
+	if err := c.getJSON(ctx, "/v1/fx/rates?limit=500", &out); err != nil {
+		return "", nil, err
+	}
+	rates := make([]ExchangeRate, 0, len(out.Rates))
+	for _, r := range out.Rates {
+		asOf := anyString(r["asOfDate"])
+		if len(asOf) > 10 {
+			asOf = asOf[:10]
+		}
+		rates = append(rates, ExchangeRate{Currency: anyString(r["currency"]), Rate: anyFloat(r["rate"]), AsOf: asOf})
+	}
+	return strings.ToUpper(strings.TrimSpace(out.Base)), rates, nil
+}

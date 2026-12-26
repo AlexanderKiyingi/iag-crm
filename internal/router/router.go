@@ -71,8 +71,24 @@ func New(opts Options) *gin.Engine {
 	registerAuditRoutes(v1, api)
 	registerAdminRoutes(v1, api)
 	registerIntegrationRoutes(v1, api)
+	registerPersonalRoutes(v1, api)
 
 	return r
+}
+
+// registerPersonalRoutes: form drafts, daily exchange rates and browser
+// alerts, for anyone who can read any CRM record. Drafts and alerts are the
+// caller's own (handlers.requirePerson).
+func registerPersonalRoutes(v1 *gin.RouterGroup, api *handlers.API) {
+	crmUser := auth.RequireAnyPerm("accounts.read", "contacts.read", "leads.read", "deals.read", "quotes.read", "activities.read", "tickets.read")
+	v1.GET("/drafts", crmUser, api.ListDrafts)
+	v1.PUT("/drafts", crmUser, api.SaveDraft)
+	v1.DELETE("/drafts/:id", crmUser, api.DeleteDraft)
+	v1.GET("/fx/daily", crmUser, api.DailyRates)
+	v1.GET("/push/public-key", crmUser, api.PushPublicKey)
+	v1.POST("/push/subscriptions", crmUser, api.PushSubscribe)
+	v1.DELETE("/push/subscriptions", crmUser, api.PushUnsubscribe)
+	v1.POST("/push/test", crmUser, api.PushTest)
 }
 
 func registerPlatformRoutes(v1 *gin.RouterGroup, api *handlers.API) {
