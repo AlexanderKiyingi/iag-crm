@@ -198,7 +198,7 @@ func (r *Repository) ListJourneyEnrollments(ctx context.Context, journeyID strin
 		SELECT id, journey_id, contact_id, lead_id, subject_email, subject_name,
 		       status, current_step, next_run_at, enrolled_at
 		FROM crm_journey_enrollments
-		WHERE ($1 = '' OR journey_id = $1)
+		WHERE ($1 = '' OR journey_id::text = $1)
 		ORDER BY enrolled_at DESC LIMIT $2
 	`, journeyID, limit)
 	if err != nil {
