@@ -143,6 +143,7 @@ func registerCommissionRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 // owning service, so no write routes are exposed here.
 func registerExternalRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/finance/invoices", auth.RequirePerm("accounts.read"), api.FinanceInvoicesList)
+	v1.GET("/finance/customers", auth.RequirePerm("accounts.read"), api.FinanceCustomersList)
 	v1.GET("/finance/products", auth.RequireAnyPerm("records.read", "quotes.read", "deals.read"), api.FinanceProductsList)
 	v1.GET("/finance/invoices/:id", auth.RequirePerm("accounts.read"), api.FinanceInvoiceGet)
 	v1.GET("/procurement/vendors", auth.RequirePerm("accounts.read"), api.ProcurementVendorsList)
@@ -171,6 +172,7 @@ func registerSalesRoutes(v1 *gin.RouterGroup, api *handlers.API) {
 	v1.GET("/accounts/:id", auth.RequirePerm("accounts.read"), api.GetAccount)
 	v1.GET("/accounts/:id/credit-hold", auth.RequirePerm("accounts.read"), api.GetAccountCreditHold)
 	v1.GET("/accounts/:id/finance-credit", auth.RequirePerm("accounts.read"), api.GetAccountFinanceCredit)
+	v1.PUT("/accounts/:id/finance-customer", auth.RequirePerm("accounts.update"), api.PutAccountFinanceCustomer)
 	v1.GET("/credit-holds", auth.RequirePerm("accounts.read"), api.ListCreditHolds)
 	v1.GET("/credit-holds/:code", auth.RequirePerm("accounts.read"), api.GetCreditHold)
 	v1.GET("/accounts/:id/360", auth.RequirePerm("accounts.read"), api.GetAccount360)
