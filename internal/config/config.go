@@ -163,6 +163,28 @@ func (c Config) Validate() error {
 	return nil
 }
 
+// UpstreamsAtOwnAddress names the upstream settings whose address is this
+// service's own public domain. That happens when PUBLIC_API_URL is this
+// service rather than the gateway and the setting itself is unset.
+func (c Config) UpstreamsAtOwnAddress() []string {
+	own := strings.ToLower(strings.TrimSpace(os.Getenv("RAILWAY_PUBLIC_DOMAIN")))
+	if own == "" {
+		return nil
+	}
+	var out []string
+	for _, s := range []struct{ name, addr string }{
+		{"FINANCE_API_URL", c.FinanceAPIURL}, {"USERS_API_URL", c.UsersAPIURL},
+		{"PROCUREMENT_API_URL", c.ProcurementAPIURL}, {"DMS_API_URL", c.DMSAPIURL},
+		{"CONTRACTS_API_URL", c.ContractsAPIURL},
+		{"GOOGLE_OAUTH_REDIRECT_URL", c.GoogleOAuthRedirectURL}, {"MICROSOFT_OAUTH_REDIRECT_URL", c.MicrosoftOAuthRedirectURL},
+	} {
+		if u, err := url.Parse(s.addr); err == nil && strings.EqualFold(u.Hostname(), own) {
+			out = append(out, s.name)
+		}
+	}
+	return out
+}
+
 func (c Config) IsProduction() bool {
 	return c.Environment == "production" || c.Environment == "prod"
 }

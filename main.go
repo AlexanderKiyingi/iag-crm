@@ -30,6 +30,7 @@ import (
 	"github.com/iag/crm/backend/internal/dmsclient"
 	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/financeclient"
+	"github.com/iag/crm/backend/internal/fx"
 	"github.com/iag/crm/backend/internal/handlers"
 	"github.com/iag/crm/backend/internal/integrations"
 	journeyrunner "github.com/iag/crm/backend/internal/journey"
@@ -39,6 +40,7 @@ import (
 	"github.com/iag/crm/backend/internal/outbox"
 	"github.com/iag/crm/backend/internal/platformauth"
 	"github.com/iag/crm/backend/internal/procurementclient"
+	"github.com/iag/crm/backend/internal/push"
 	"github.com/iag/crm/backend/internal/router"
 	"github.com/iag/crm/backend/internal/seed"
 	"github.com/iag/crm/backend/internal/store"
@@ -167,6 +169,10 @@ func main() {
 		BaseURL: cfg.ContractsAPIURL, TokenURL: saCfg.TokenURL,
 		ServiceClientID: saCfg.ClientID, ServiceSecret: saCfg.Secret,
 	})
+	if own := cfg.UpstreamsAtOwnAddress(); len(own) > 0 {
+		slog.Error("these addresses point back at this service, so every call to them fails: "+
+			"set them, or set PUBLIC_API_URL to the gateway", "settings", own)
+	}
 	aiClient := aiclient.New(aiclient.Config{
 		BaseURL: cfg.AIAPIURL, TokenURL: saCfg.TokenURL,
 		ServiceClientID: saCfg.ClientID, ServiceSecret: saCfg.Secret,
@@ -237,6 +243,13 @@ func main() {
 		}
 	}
 
+	pushContact := strings.Split(cfg.CORSOrigin, ",")[0]
+	if !strings.HasPrefix(pushContact, "https://") {
+		pushContact = cfg.PublicAPIURL
+	}
+	pushSvc := push.New(repo, strings.TrimSpace(pushContact))
+	go pushSvc.Run(ctx)
+
 	api := &handlers.API{
 		Repo: repo, Cfg: cfg, Events: eventBus,
 		Finance: financeClient, Users: usersClient,
@@ -244,6 +257,8 @@ func main() {
 		Integrations: integrationsSvc,
 		Procurement:  procurementClient,
 		Chains:       approvalChains,
+		FX:           fx.New(repo, financeClient),
+		Push:         pushSvc,
 	}
 	engine := router.New(router.Options{
 		Cfg:          cfg,

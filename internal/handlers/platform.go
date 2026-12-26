@@ -17,10 +17,12 @@ import (
 	"github.com/iag/crm/backend/internal/dmsclient"
 	"github.com/iag/crm/backend/internal/events"
 	"github.com/iag/crm/backend/internal/financeclient"
+	"github.com/iag/crm/backend/internal/fx"
 	"github.com/iag/crm/backend/internal/integrations"
 	"github.com/iag/crm/backend/internal/middleware"
 	"github.com/iag/crm/backend/internal/models"
 	"github.com/iag/crm/backend/internal/procurementclient"
+	"github.com/iag/crm/backend/internal/push"
 	"github.com/iag/crm/backend/internal/store"
 	"github.com/iag/crm/backend/internal/usersclient"
 )
@@ -40,6 +42,9 @@ type API struct {
 	// Chains holds the approval chains when APPROVAL_CHAINS_FROM_DB is on;
 	// nil keeps the rules in code.
 	Chains *chainstore.Store
+	FX     *fx.Service
+	// Push sends browser alerts; nil sends none.
+	Push *push.Service
 }
 
 func listOpts(c *gin.Context) store.ListOpts {
