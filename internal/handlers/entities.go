@@ -69,6 +69,10 @@ func (h *API) CreateAccount(c *gin.Context) {
 		}
 		return nil
 	}); err != nil {
+		if errors.Is(err, store.ErrAccountCodeTaken) {
+			apierr.JSONStatus(c, http.StatusConflict, "Another customer already has this code.")
+			return
+		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "create account failed")
 		return
 	}
@@ -98,6 +102,10 @@ func (h *API) PatchAccount(c *gin.Context) {
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			notFound(c)
+			return
+		}
+		if errors.Is(err, store.ErrAccountCodeTaken) {
+			apierr.JSONStatus(c, http.StatusConflict, "Another customer already has this code.")
 			return
 		}
 		apierr.JSONStatus(c, http.StatusInternalServerError, "update account failed")

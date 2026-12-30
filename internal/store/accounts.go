@@ -10,6 +10,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	platformdb "github.com/alvor-technologies/iag-platform-go/db"
@@ -262,7 +263,7 @@ func (r *Repository) IsEmpty(ctx context.Context) (bool, error) {
 }
 
 // NewID mints a primary key. CRM used to draw prefixed, sequential ids from
-// crm_id_counters (ACC-0500, LEAD-0200); ids are uuid across the platform now,
+// crm_id_counters (CRM-0500, LEAD-0200); ids are uuid across the platform now,
 // so the counter table and its prefixes are gone.
 func (r *Repository) NewID() string {
 	return uuid.NewString()
@@ -436,20 +437,43 @@ func scanAccount(row pgx.Row) (models.Account, error) {
 	return a, nil
 }
 
-// nextAccountCode mints the next CUS-#### party code from existing rows.
+// accountCodePrefix starts the codes CRM gives its customers. It is not CUS-:
+// Finance numbers its own customers CUS-0001 onwards, and a CRM customer is
+// linked to a Finance one by a person, never by code. Sharing the series would
+// give two different companies the same code.
+const accountCodePrefix = "CRM-"
+
+// ErrAccountCodeTaken is a code another customer already has.
+var ErrAccountCodeTaken = errors.New("another customer already has this code")
+
+// nextAccountCode gives the next CRM-0001 customer code: one above the highest
+// used. It must run inside the transaction that inserts the customer. The lock
+// makes a second save wait until the first has committed, so two saves at the
+// same moment cannot get the same code. Codes of more than nine digits are
+// left out, so one very long typed code cannot stop the numbering.
 func (r *Repository) nextAccountCode(ctx context.Context) (string, error) {
-	var max int
+	if _, err := r.db(ctx).Exec(ctx, `SELECT pg_advisory_xact_lock(hashtext('crm:account-code'))`); err != nil {
+		return "", err
+	}
+	var last int64
 	err := r.db(ctx).QueryRow(ctx, `
-		SELECT COALESCE(MAX(
-			NULLIF(regexp_replace(code, '[^0-9]', '', 'g'), '')::int
-		), 0)
+		SELECT COALESCE(MAX(substr(btrim(code), $2)::bigint), 0)
 		FROM crm_accounts
-		WHERE code ~* '^CUS-[0-9]+$'
-	`).Scan(&max)
+		WHERE btrim(code) ~* $1
+	`, "^"+accountCodePrefix+"[0-9]{1,9}$", len(accountCodePrefix)+1).Scan(&last)
 	if err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("CUS-%04d", max+1), nil
+	return fmt.Sprintf("%s%04d", accountCodePrefix, last+1), nil
+}
+
+// accountCodeError names a clash on the customer code as ErrAccountCodeTaken.
+func accountCodeError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) && pgErr.Code == "23505" && pgErr.ConstraintName == "crm_accounts_code_uidx" {
+		return ErrAccountCodeTaken
+	}
+	return err
 }
 
 func (r *Repository) ListAccounts(ctx context.Context, opts ListOpts) ([]models.Account, int, error) {
@@ -545,7 +569,18 @@ type AccountInput struct {
 	Attrs map[string]any `json:"attrs"`
 }
 
+// CreateAccount saves a new customer. A blank code is given the next number.
 func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models.Account, error) {
+	var out models.Account
+	err := r.WithinTx(ctx, func(ctx context.Context) error {
+		var err error
+		out, err = r.createAccount(ctx, in)
+		return err
+	})
+	return out, err
+}
+
+func (r *Repository) createAccount(ctx context.Context, in AccountInput) (models.Account, error) {
 	id := r.NewID()
 	now := time.Now().UTC()
 	if in.Status == "" {
@@ -576,7 +611,7 @@ func (r *Repository) CreateAccount(ctx context.Context, in AccountInput) (models
 		nullStr(in.BillingOrgID), nullStr(in.BillingIdentityID), nullStr(in.FinanceCustomerRef), now,
 		encodeAttrs(in.Attrs))
 	if err != nil {
-		return models.Account{}, err
+		return models.Account{}, accountCodeError(err)
 	}
 	return r.GetAccount(ctx, id)
 }
@@ -658,7 +693,7 @@ func (r *Repository) PatchAccount(ctx context.Context, id string, patch map[stri
 	args = append(args, id)
 	_, err := r.db(ctx).Exec(ctx, `UPDATE crm_accounts SET `+strings.Join(sets, ", ")+` WHERE id = $`+fmt.Sprint(i), args...)
 	if err != nil {
-		return models.Account{}, err
+		return models.Account{}, accountCodeError(err)
 	}
 	return r.GetAccount(ctx, id)
 }

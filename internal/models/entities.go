@@ -32,7 +32,7 @@ var DealStages = []string{
 
 type Account struct {
 	ID                 string    `json:"id"`
-	// Code is the human-readable party code (CUS-0001), distinct from the uuid id.
+	// Code is the human-readable customer code (CRM-0001), distinct from the uuid id. CUS- codes are Finance's.
 	Code               string    `json:"code,omitempty"`
 	Name               string    `json:"name"`
 	Type               string    `json:"type"`
