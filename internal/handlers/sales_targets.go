@@ -12,6 +12,11 @@ import (
 	"github.com/iag/crm/backend/internal/store"
 )
 
+// PermSalesTargetsManage gates creating, changing and deleting sales targets.
+// It is granted to crm-administrator and crm-sales-manager only; reads stay on
+// deals.read.
+const PermSalesTargetsManage = "sales_targets.manage"
+
 // GetSalesTargetProgress returns won-deal actuals vs active sales quotas.
 func (h *API) GetSalesTargetProgress(c *gin.Context) {
 	period := strings.TrimSpace(c.Query("period"))

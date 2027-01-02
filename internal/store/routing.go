@@ -108,6 +108,93 @@ func (r *Repository) CreateAssignmentRule(ctx context.Context, rule AssignmentRu
 	return rule, nil
 }
 
+// TerritoryPatch is a sparse territory update: nil fields are left alone.
+type TerritoryPatch struct {
+	Name       *string
+	Region     *string
+	OwnerEmail *string
+}
+
+// PatchTerritory applies a sparse update and returns the row. An unknown id
+// is pgx.ErrNoRows.
+func (r *Repository) PatchTerritory(ctx context.Context, id string, p TerritoryPatch) (Territory, error) {
+	var t Territory
+	err := r.db(ctx).QueryRow(ctx, `
+		UPDATE crm_territories SET
+			name        = COALESCE($2, name),
+			region      = COALESCE($3, region),
+			owner_email = COALESCE($4, owner_email),
+			updated_at  = NOW()
+		WHERE id = $1
+		RETURNING id, name, region, owner_email, created_at, updated_at
+	`, id, p.Name, p.Region, p.OwnerEmail).
+		Scan(&t.ID, &t.Name, &t.Region, &t.OwnerEmail, &t.CreatedAt, &t.UpdatedAt)
+	return t, err
+}
+
+// DeleteTerritory removes a territory. Nothing references a territory by id:
+// leads and assignment rules carry a region string, which is left as it is.
+// Once the row is gone, MatchAssignmentOwner's region fallback stops
+// offering its owner. An unknown id is pgx.ErrNoRows.
+func (r *Repository) DeleteTerritory(ctx context.Context, id string) error {
+	tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_territories WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+// AssignmentRulePatch is a sparse rule update: nil fields are left alone.
+type AssignmentRulePatch struct {
+	Name       *string
+	Region     *string
+	Segment    *string
+	MinScore   *int
+	OwnerEmail *string
+	Priority   *int
+	Active     *bool
+}
+
+// PatchAssignmentRule applies a sparse update and returns the row. An unknown
+// id is pgx.ErrNoRows. Lead routing reads the rules on every call, so the
+// change applies to the next lead created.
+func (r *Repository) PatchAssignmentRule(ctx context.Context, id string, p AssignmentRulePatch) (AssignmentRule, error) {
+	var rule AssignmentRule
+	err := r.db(ctx).QueryRow(ctx, `
+		UPDATE crm_assignment_rules SET
+			name        = COALESCE($2, name),
+			region      = COALESCE($3, region),
+			segment     = COALESCE($4, segment),
+			min_score   = COALESCE($5, min_score),
+			owner_email = COALESCE($6, owner_email),
+			priority    = COALESCE($7, priority),
+			active      = COALESCE($8, active),
+			updated_at  = NOW()
+		WHERE id = $1
+		RETURNING id, name, region, segment, min_score, owner_email, priority, active, created_at, updated_at
+	`, id, p.Name, p.Region, p.Segment, p.MinScore, p.OwnerEmail, p.Priority, p.Active).Scan(
+		&rule.ID, &rule.Name, &rule.Region, &rule.Segment, &rule.MinScore,
+		&rule.OwnerEmail, &rule.Priority, &rule.Active, &rule.CreatedAt, &rule.UpdatedAt,
+	)
+	return rule, err
+}
+
+// DeleteAssignmentRule removes a rule; it stops routing leads at once. An
+// unknown id is pgx.ErrNoRows.
+func (r *Repository) DeleteAssignmentRule(ctx context.Context, id string) error {
+	tag, err := r.db(ctx).Exec(ctx, `DELETE FROM crm_assignment_rules WHERE id = $1`, id)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
 // MatchAssignmentOwner returns the owner email for a lead based on active rules
 // (first match by priority), then territories by region.
 func (r *Repository) MatchAssignmentOwner(ctx context.Context, region, segment string, score int) (string, error) {

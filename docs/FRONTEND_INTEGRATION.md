@@ -207,6 +207,15 @@ OAuth callbacks (browser redirect from Google/Microsoft):
 | GET | `/overview` | `accounts.read` |
 | GET | `/pipeline/board` | `deals.read` |
 | GET | `/deals/forecast` | `deals.read` |
+| GET | `/sales-targets`, `/sales-targets/progress` | `deals.read` |
+| POST / PATCH / DELETE | `/sales-targets[/:id]` | `sales_targets.manage` |
+
+**Sales targets are manager-only.** `sales_targets.manage` ("Set and change
+sales targets") is granted to `crm-administrator` and `crm-sales-manager`
+only; `crm-sales-rep` gets 403 on every target write (it used to be
+`deals.update`). Everyone with `deals.read` still reads targets and progress.
+Hide the create/edit/delete controls unless `/permissions/check` allows
+`sales_targets.manage`.
 
 `/pipeline/board`: a `sales_rep` sees only their own deals and `?owner=` is
 ignored for them (managers keep `?owner=` as a filter); the `summary` is
@@ -262,6 +271,48 @@ won stamps `won_at` (kept on a repeated won), lost stamps `lost_at` with
 probability 0, an open stage clears both and takes the stage's default
 probability when the stage changes. Moving a won deal that has a
 `finance_ar_ref` out of won (including to lost) is **409**: reverse the receivable in finance first.
+
+### 5.3.0 Territories and lead assignment rules
+
+| Method | Path | Permission |
+|---|---|---|
+| GET | `/territories`, `/assignment-rules` | `leads.read` |
+| POST | `/territories`, `/assignment-rules` | `routing.manage` |
+| PATCH / DELETE | `/territories/:id`, `/assignment-rules/:id` | `routing.manage` |
+
+`routing.manage` ("Manage territories and lead assignment rules") is granted
+to `crm-administrator` and `crm-sales-manager` only; `crm-sales-rep` gets 403
+on every write (create used to be `leads.update`). Lists return `{data: [...]}`.
+
+**Territory** `{id, name, region, owner_email, created_at, updated_at}`.
+POST and PATCH take `name`, `region`, `owner_email`.
+
+**Assignment rule** `{id, name, region, segment, min_score, owner_email,
+priority, active, created_at, updated_at}`. POST takes `name`, `region`,
+`segment`, `min_score`, `owner_email`, `priority` (0 or omitted = 100); a new
+rule is always `active`. PATCH takes the same fields plus `active` (`false`
+parks a rule without deleting it).
+
+- PATCH is sparse: send only the keys that change; omitted or `null` keys are
+  left alone. `name` and `owner_email` may not be set blank (400, as at
+  create). A wrong type is 400. PATCH returns 200 with the whole updated
+  object, the same shape as a list item. An empty body returns the row as is.
+- DELETE returns 204.
+- An unknown or malformed id is 404 on PATCH and DELETE.
+- **Deleting a territory is never blocked.** Nothing points at a territory by
+  id: leads and rules carry a free-text `region`, and the region picker
+  (`/lookups/territories`) only offers territory regions as values. So no 409
+  and nothing is nulled; leads and rules keep their `region`. What changes is
+  routing: the territory's `owner_email` is no longer the fallback owner for
+  new leads in that region.
+- **Routing takes effect at once.** `POST /leads` with no `owner` takes the
+  owner of the first active rule (by `priority`, then `name`) whose `region`,
+  `segment` (blank = any) and `min_score` match, else the owner of a territory
+  with the same region. Rules and territories are read on every lead create,
+  so an edited, parked or deleted rule (or territory) applies to the next
+  lead; leads already created keep their owner.
+- Every create, patch and delete writes an audit entry (`TerritoryCreated|
+  Updated|Deleted`, `AssignmentRuleCreated|Updated|Deleted`).
 
 ### 5.3.1 Commissions
 
