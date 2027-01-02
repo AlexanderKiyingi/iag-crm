@@ -60,7 +60,7 @@ type Account struct {
 	FinanceCustomerRef string    `json:"finance_customer_ref,omitempty"`
 	// Attrs carries custom field values (Settings → Sales setup), as on deals,
 	// contacts and leads. Migration 0026.
-	Attrs              map[string]any `json:"attrs"`
+	Attrs              Attrs `json:"attrs"`
 	LastTouchAt        time.Time      `json:"last_touch_at"`
 	CreatedAt          time.Time `json:"created_at"`
 	UpdatedAt          time.Time `json:"updated_at"`
@@ -83,9 +83,21 @@ type Contact struct {
 	Status string `json:"status"`
 	// Attrs is free-form overflow for client fields this service has no promoted
 	// column for. See db/migrations/0008_entity_attrs.sql.
-	Attrs     map[string]any `json:"attrs,omitempty"`
+	Attrs     Attrs `json:"attrs"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
+}
+
+// Attrs is a record's custom-field map. It always serialises as an object,
+// {} when empty or unset, so a client can tell "stores custom fields, none set"
+// from "does not store custom fields".
+type Attrs map[string]any
+
+func (a Attrs) MarshalJSON() ([]byte, error) {
+	if a == nil {
+		return []byte("{}"), nil
+	}
+	return json.Marshal(map[string]any(a))
 }
 
 type Lead struct {
@@ -117,7 +129,7 @@ type Lead struct {
 	Currency       string     `json:"currency,omitempty"`
 	// Attrs is free-form overflow for client fields this service has no promoted
 	// column for. See db/migrations/0008_entity_attrs.sql.
-	Attrs     map[string]any `json:"attrs,omitempty"`
+	Attrs     Attrs `json:"attrs"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 }
@@ -157,7 +169,7 @@ type Deal struct {
 	LineItems           []DealLineItem `json:"line_items"`
 	// Attrs is free-form overflow for client fields this service has no promoted
 	// column for. See db/migrations/0008_entity_attrs.sql.
-	Attrs     map[string]any `json:"attrs,omitempty"`
+	Attrs     Attrs `json:"attrs"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 }
@@ -260,7 +272,7 @@ type Activity struct {
 	Status string     `json:"status,omitempty"`
 	// Attrs is free-form overflow for client fields this service has no promoted
 	// column for. See db/migrations/0008_entity_attrs.sql.
-	Attrs     map[string]any `json:"attrs,omitempty"`
+	Attrs     Attrs `json:"attrs"`
 	CreatedAt time.Time      `json:"created_at"`
 }
 
@@ -292,7 +304,7 @@ type Ticket struct {
 	Resolution  string     `json:"resolution,omitempty"`
 	// Attrs is free-form overflow for client fields this service has no promoted
 	// column for. See db/migrations/0008_entity_attrs.sql.
-	Attrs     map[string]any `json:"attrs,omitempty"`
+	Attrs     Attrs `json:"attrs"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`
 }

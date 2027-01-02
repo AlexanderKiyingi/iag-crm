@@ -188,7 +188,7 @@ func TestIntegration_ExportGeneratesScopedFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `INSERT INTO crm_activities (id, activity_type, subject, account_id, account_name, deal_id, contact_id, owner, status, occurred_at)
-	      VALUES ($1,'meeting','Linked export activity',$2,'Rep Intel Co',$3,$4,$5,'done', NOW() - interval '1 day')`,
+	      VALUES ($1,'meeting','Linked export activity',$2,'Rep Intel Co',$3,$4,$5,'done', NOW())`,
 		repo.NewID(), seed.repAccount, seed.repDeal, contactID, intelRep); err != nil {
 		t.Fatal(err)
 	}
@@ -232,6 +232,11 @@ func TestIntegration_ExportGeneratesScopedFiles(t *testing.T) {
 
 	// Several entities: a zip of CSVs. Activities use the activity scope,
 	// so the other rep's call on the rep's account is included.
+	// "year" is the calendar year, so rows must sit inside it whatever today's
+	// date is: a fixed "40 days ago" fell into last year in the first weeks of January.
+	if _, err := pool.Exec(ctx, `UPDATE crm_activities SET occurred_at = NOW() WHERE subject = 'Manager call on rep account'`); err != nil {
+		t.Fatal(err)
+	}
 	job = run("dashboard", "year")
 	if job.Status != "completed" || !strings.HasSuffix(job.Filename, ".zip") {
 		t.Fatalf("dashboard export: %+v", job)
